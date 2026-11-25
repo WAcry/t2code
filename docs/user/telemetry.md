@@ -1,5 +1,8 @@
 # Product usage data and diagnostics
 
+This fork turns off usage data, connection traces, and diagnostic exports. The settings below
+describe upstream T3 Code. [Fork telemetry policy](../../FORK.md#遥测补丁)
+
 T3 Code sends lightweight product usage events and relay connection traces to keep the app reliable and fast. Prompts, responses, file contents, and credentials are never included (unless you explicitly approve an [agent feedback](#agent-feedback) card with conversation text attached).
 
 ## Product usage events
