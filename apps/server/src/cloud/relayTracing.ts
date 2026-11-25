@@ -9,6 +9,7 @@ import * as RelayTracing from "@t3tools/shared/relayTracing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { resolveRelayClientTracingConfig } from "./publicConfig.ts";
 
@@ -33,11 +34,15 @@ export const relayLayer = (
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
       const policy = yield* ManagedPolicy.ManagedPolicy;
       // Desktop shell discovery updates this record in place, so it is reread per span.
       const environment = yield* HostProcess.Environment;
       return RelayTracing.layer(
-        ManagedPolicy.deniedBy(policy, "telemetry") === undefined ? tracingConfig : null,
+        !config.otelEnvironment.disabled &&
+          ManagedPolicy.deniedBy(policy, "telemetry") === undefined
+          ? tracingConfig
+          : null,
         // Never the operator's own `service.instance.id`: it names their machine for their receiver.
         { ...resource, serviceInstanceId: processServiceInstanceId() },
         { isEnabled: () => allowedFor(environment, undefined) },

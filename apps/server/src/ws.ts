@@ -1958,10 +1958,9 @@ export const layerWsRpc = (
                 }
               : {}),
             otlpLogsEnabled: config.otlpLogsUrl !== undefined,
-            relayTracingAllowed: RelayTracing.allowedFor(
-              hostEnvironment,
-              serverSettings.managedPolicy,
-            ),
+            relayTracingAllowed:
+              !config.otelEnvironment.disabled &&
+              RelayTracing.allowedFor(hostEnvironment, serverSettings.managedPolicy),
           },
           settings,
           ...(serverSettings.managedPolicy === undefined
@@ -4045,7 +4044,7 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
               ),
-              Layer.provide(OtlpEndpointCheck.layer),
+              Layer.provide(OtlpEndpointCheck.layerDisabled),
               Layer.provide(
                 Layer.succeed(
                   PullRequestReviewGuideService.PullRequestReviewGuideService,

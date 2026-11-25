@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import type { ManagedPolicyDocument } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -7,16 +8,37 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { FetchHttpClient } from "effect/http";
 
+import * as ServerConfig from "../config.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { allowedFor, relayLayer } from "./relayTracing.ts";
 
-const tracesTo = (policy?: ManagedPolicyDocument) =>
+const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "t3-relay-tracing-" }).pipe(
+  Layer.provide(NodeServices.layer),
+);
+
+const traceConfigLayer = (disabled: boolean) =>
+  Layer.effect(
+    ServerConfig.ServerConfig,
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      return ServerConfig.ServerConfig.of({
+        ...config,
+        otelEnvironment: { ...config.otelEnvironment, disabled },
+      });
+    }),
+  ).pipe(Layer.provide(configLayer));
+
+const tracesTo = (policy?: ManagedPolicyDocument, disabled = false) =>
   Effect.service(RelayTracing.RelayClientTracer).pipe(
     Effect.provide(
       relayLayer(
         { serviceName: "t3code-server", runtime: "node", client: "environment-server" },
         { tracesUrl: "https://traces.example.com", tracesDataset: "relay", tracesToken: "token" },
-      ).pipe(Layer.provide(ManagedPolicy.layerTest(policy)), Layer.provide(FetchHttpClient.layer)),
+      ).pipe(
+        Layer.provide(ManagedPolicy.layerTest(policy)),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.provide(traceConfigLayer(disabled)),
+      ),
     ),
     Effect.map(Option.isSome),
   );
@@ -31,6 +53,12 @@ it.effect("a policy with telemetry off stops relay tracing to T3 Connect", () =>
         limits: { telemetry: false },
       }),
     );
+  }),
+);
+
+it.effect("disabled server observability stops relay tracing with a configured receiver", () =>
+  Effect.gen(function* () {
+    assert.isFalse(yield* tracesTo(undefined, true));
   }),
 );
 
@@ -56,6 +84,7 @@ it.effect("relay tracing waits for the desktop shell's telemetry opt-out", () =>
       ),
     ),
     Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(configLayer),
     Layer.provide(Layer.succeed(HostProcess.Environment, environment)),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn)),
