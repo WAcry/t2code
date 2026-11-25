@@ -18,7 +18,6 @@ import * as Schema from "effect/Schema";
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
-  handoffByteCap,
   handoffCoverage,
   historicalMessage,
   renderHistory,
@@ -375,8 +374,8 @@ function makeLegacyImportSummary(items: ReadonlyArray<OrchestrationV2TurnItem>):
 const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffService.layer")(
   function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const historyBudget = handoffByteCap(
-      yield* handoffTokenCapConfig.pipe(Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP)),
+    const historyBudget = yield* handoffTokenCapConfig.pipe(
+      Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
     );
 
     const prepareLegacyImport = Effect.fn("orchestrationV2.contextHandoff.prepareLegacyImport")(

@@ -895,7 +895,7 @@ export const make = Effect.gen(function* () {
           ({ item }) => historicalMessage(limitCommandOutput(item)) ?? [],
         ),
         coverage: "Digest of the thread that made this change, oldest first.",
-        budget: PR_THREAD_CONTEXT_BYTES,
+        byteBudget: PR_THREAD_CONTEXT_BYTES,
       });
       // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
       // every model behind a turn still visible here. Ancestor runs are best-effort.
