@@ -576,6 +576,14 @@ export function PreviewView({
 
   const handlePictureInPicture = () => {
     if (!tabId || !canFloat) return;
+    if (isServerTab) {
+      handoffServerBrowserFrame(
+        threadRef.environmentId,
+        threadRef.threadId,
+        tabId,
+        serverSurfaceRef.current?.canvas() ?? null,
+      );
+    }
     usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(tabId));
     useRightPanelStore.getState().close(threadRef);
   };
