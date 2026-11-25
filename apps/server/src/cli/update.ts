@@ -2,8 +2,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
+  FORK_CLI_RELEASES_PAGE_URL,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
+  isForkCliReleaseVersion,
   newestCliReleaseVersion,
   releaseAssetUrl,
   updateFeedFileName,
@@ -430,6 +432,12 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   readonly assumeYes: boolean;
   readonly githubToken?: string | undefined;
 }) {
+  const currentVersion = packageJson.version;
+  if (isForkCliReleaseVersion(currentVersion)) {
+    return yield* new CliUpdateError({
+      reason: `Install updates manually from ${FORK_CLI_RELEASES_PAGE_URL}.`,
+    });
+  }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -442,7 +450,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const mirror = managedUpdateMirror(policy.document);
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
-  const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
   const refusal = managedUpdateRefusal(
     policy.document,
