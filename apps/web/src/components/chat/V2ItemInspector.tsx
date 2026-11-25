@@ -37,7 +37,7 @@ import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPa
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
-import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
+import type { TurnItemSource } from "./timelineRowContext";
 import {
   fileChangeInspectorPaths,
   fileSearchInspectorShowsPattern,
@@ -49,7 +49,6 @@ interface V2ItemInspectorProps {
   readonly environmentId: EnvironmentId;
   readonly cwd?: string | undefined;
   readonly workspaceRoot?: string | undefined;
-  readonly onInitialOutputReady?: (() => void) | undefined;
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
@@ -224,10 +223,8 @@ export function FetchedToolOutput(props: {
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
   readonly showImages?: boolean;
-  readonly onInitialOutputReady?: () => void;
 }) {
   const { output } = useFetchedTurnItem(props.projectedItem, props.environmentId, props.source);
-  useInitialOutputReady(output.pending, props.onInitialOutputReady);
   return (
     <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
       {props.showImages !== false ? (
@@ -341,7 +338,6 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
-  useInitialOutputReady(outputState.pending, props.onInitialOutputReady);
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
       {item.type === "reasoning" && item.text ? (

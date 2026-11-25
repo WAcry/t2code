@@ -298,8 +298,9 @@ const joinOffset = (strip: HTMLElement) =>
   );
 const tabOffset = (strip: HTMLElement, tabId: string) => {
   const tab = strip.querySelector<HTMLElement>(`[data-layout-pane-tab="${tabId}"]`)!;
-  const left = tab.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-  return left + strip.scrollLeft;
+  const bounds = strip.getBoundingClientRect();
+  const scale = bounds.width / strip.offsetWidth;
+  return (tab.getBoundingClientRect().left - bounds.left) / scale + strip.scrollLeft;
 };
 
 it("scrolls overflowing pane tabs from the add button without moving the workspace", async () => {
