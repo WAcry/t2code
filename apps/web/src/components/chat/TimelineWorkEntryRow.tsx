@@ -290,8 +290,7 @@ type WorkEntryRowProps = {
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
   expandable?: boolean;
-  onToggleEntry?: ((collapsed: boolean) => void) | undefined;
-  onContentReady?: (() => void) | undefined;
+  onToggleEntry?: (() => void) | undefined;
   /** A failed test run reads in the error tone, keeping its own tool icon. */
   severeFailure?: boolean | undefined;
 };
@@ -363,18 +362,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
   );
   const syncLayout = useSyncLayout();
-  const onInitialOutputReady = () => {
-    if (groupView) groupView.onContentReady?.(workEntry.id);
-    else props.onContentReady?.();
-  };
   const toggleExpanded = () => {
     const next = !expanded;
     if (groupView) {
-      groupView.onToggleEntry(!next, workEntry.id);
+      groupView.onToggleEntry();
       if (next) groupView.state.expandedEntries.add(workEntry.id);
       else groupView.state.expandedEntries.delete(workEntry.id);
     } else {
-      props.onToggleEntry?.(!next);
+      props.onToggleEntry?.();
     }
     setExpanded(next);
     syncLayout();
@@ -547,7 +542,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   // Check the body before offering a disclosure, including for non-projected entries.
   // A file search details only what its inspector shows; its text body repeats the row label.
   const expandedBody =
-    expanded && !isReasoning && (plainOutput !== undefined || item === undefined)
+    !isReasoning &&
+    (expanded || item === undefined) &&
+    (plainOutput !== undefined || item === undefined)
       ? plainOutput !== undefined
         ? plainOutput
         : buildToolCallExpandedBody(workEntry, workspaceRoot, previewText, m)
@@ -803,7 +800,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           ) : null}
           {inspectedItem ? (
             <V2ItemInspector
-              onInitialOutputReady={onInitialOutputReady}
               projectedItem={inspectedItem}
               environmentId={ctx.activeThreadEnvironmentId}
               cwd={ctx.markdownCwd}
@@ -819,7 +815,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               ) : null}
               {plainOutputFetches && workEntry.projectedItem ? (
                 <FetchedToolOutput
-                  onInitialOutputReady={onInitialOutputReady}
                   projectedItem={workEntry.projectedItem}
                   environmentId={ctx.activeThreadEnvironmentId}
                   onImageExpand={expandImage}

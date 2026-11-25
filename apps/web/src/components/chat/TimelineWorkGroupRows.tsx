@@ -122,8 +122,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
 }) {
-  const { workspaceRoot, routeThreadKey, onToggleWorkEntry, onWorkEntryContentReady } =
-    use(TimelineRowCtx);
+  const { workspaceRoot, routeThreadKey, onToggleWorkEntry } = use(TimelineRowCtx);
   const gt = useGT();
   const singleItem = groupedEntries.length === 1 ? groupedEntries[0]?.projectedItem?.item : null;
   if (singleItem?.type === "approval_request") {
@@ -157,8 +156,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
           workEntry={workEntry}
           workspaceRoot={workspaceRoot}
           displayLabel={displayLabel}
-          onToggleEntry={(collapsed) => onToggleWorkEntry(anchorKey, collapsed, workEntry.id)}
-          onContentReady={() => onWorkEntryContentReady?.(anchorKey, workEntry.id)}
+          onToggleEntry={() => onToggleWorkEntry(anchorKey)}
         />
       ))}
     </section>
@@ -179,8 +177,8 @@ function WorkingTimer({ createdAt, clock = false }: { createdAt: string; clock?:
 }
 
 const compactWorkEntryHeight = 24;
-const workGroupOverflowAllowance = 2 * compactWorkEntryHeight;
 const expandedWorkEntryHeight = 28;
+const workGroupOverflowAllowance = 3 * expandedWorkEntryHeight;
 
 // The thumbnail strip below the group is its own virtualized row, so the gallery an expanded
 // entry opens is built from the same entries rather than from the strip's mounted images.
@@ -238,11 +236,7 @@ function ExpandedWorkGroupEntries({
   groupedEntries: ReadonlyArray<TimelineWorkEntry>;
   workspaceRoot: string | undefined;
 }) {
-  const {
-    workGroupViewState: viewState,
-    onToggleWorkEntry,
-    onWorkEntryContentReady,
-  } = use(TimelineRowCtx);
+  const { workGroupViewState: viewState, onToggleWorkEntry } = use(TimelineRowCtx);
   const gt = useGT();
   const [initialScrollIndex] = useState(() =>
     resolveWorkGroupScrollIndex(entries, viewState.scrollPositions.get(anchorKey)),
@@ -268,9 +262,7 @@ function ExpandedWorkGroupEntries({
   const groupView = {
     state: viewState,
     viewedImages,
-    onToggleEntry: (collapsed: boolean, entryId: string) =>
-      onToggleWorkEntry(anchorKey, collapsed, entryId),
-    onContentReady: (entryId: string) => onWorkEntryContentReady?.(anchorKey, entryId),
+    onToggleEntry: () => onToggleWorkEntry(anchorKey),
   };
   const updateScrollFades = () => {
     const element = listRef.current?.getScrollableNode();
@@ -1149,7 +1141,7 @@ function WorkingWindowView({
       observer?.disconnect();
     };
   }, [open, head]);
-  const { workGroupViewState, onToggleWorkEntry, onWorkEntryContentReady } = ctx;
+  const { workGroupViewState, onToggleWorkEntry } = ctx;
   const viewedImages = useWorkGroupViewedImages(
     window.items.flatMap((item) => (item.kind === "work" ? [item.entry] : [])),
   );
@@ -1157,10 +1149,7 @@ function WorkingWindowView({
   const groupView = (() => ({
     state: workGroupViewState,
     viewedImages,
-    onToggleEntry: (collapsed: boolean, entryId: string) =>
-      onToggleWorkEntry("working-indicator-row", collapsed, entryId),
-    onContentReady: (entryId: string) =>
-      onWorkEntryContentReady?.("working-indicator-row", entryId),
+    onToggleEntry: () => onToggleWorkEntry("working-indicator-row"),
   }))();
   const headEnd = history ? Math.min(history.head, history.tailStart) : 0;
   const unmounted = history ? history.tailStart - headEnd : 0;
