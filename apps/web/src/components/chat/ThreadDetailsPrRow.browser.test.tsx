@@ -17,6 +17,7 @@ import { expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   issuesSupported: false,
   isDraft: false,
+  headSha: "shown-head",
   status: "success" as PullRequestCheck["status"],
   extraStatus: null as PullRequestCheck["status"] | null,
   mergeMethods: ["merge"] as Array<"merge" | "squash" | "rebase">,
@@ -59,6 +60,7 @@ const queryData = () => ({
   title: "Test PR",
   state: "open",
   isDraft: state.isDraft,
+  headSha: state.headSha,
   mergeability: "mergeable",
   headBranch: "feature",
   baseBranch: "main",
@@ -178,19 +180,21 @@ it("merges with the last selected merge method", async () => {
   const { container } = screen;
   state.mergeMethods = ["merge", "squash"];
   useUiStateStore.getState().setPullRequestMergeMethod("squash");
-  await act(async () => {
-    await screen.rerender(
-      <ThreadDetailsPrRow
-        environmentId={EnvironmentId.make("environment")}
-        pr={null}
-        number={1}
-        status={null}
-        project={repositoryProject}
-        label="Test PR"
-        onOpen={vi.fn()}
-      />,
-    );
-  });
+  const rerender = () =>
+    act(async () => {
+      await screen.rerender(
+        <ThreadDetailsPrRow
+          environmentId={EnvironmentId.make("environment")}
+          pr={null}
+          number={1}
+          status={null}
+          project={repositoryProject}
+          label="Test PR"
+          onOpen={vi.fn()}
+        />,
+      );
+    });
+  await rerender();
   const clickMerge = async (scope: ParentNode) =>
     await act(async () => {
       [...scope.querySelectorAll("button")]
@@ -200,10 +204,17 @@ it("merges with the last selected merge method", async () => {
   await clickMerge(container);
   const dialog = document.querySelector('[role="alertdialog"]')!;
   expect(dialog.textContent).toContain("using squash");
+  // A push that a background refresh picks up while the confirmation is open.
+  state.headSha = "pushed-head";
+  await rerender();
   await clickMerge(dialog);
   expect(state.perform).toHaveBeenCalledWith(
     expect.objectContaining({
-      input: expect.objectContaining({ action: "merge", mergeMethod: "squash" }),
+      input: expect.objectContaining({
+        action: "merge",
+        mergeMethod: "squash",
+        expectedHeadSha: "shown-head",
+      }),
     }),
   );
 });
@@ -260,6 +271,7 @@ async function setup() {
   state.updateToast.mockReset();
 
   state.issuesSupported = false;
+  state.headSha = "shown-head";
   state.isDraft = false;
   state.status = "success";
   state.extraStatus = null;
@@ -388,6 +400,41 @@ it("names a linked pull request row by its kind, number and title, not its URL",
   expect(exposedNumbers).toHaveLength(0);
 });
 
+it("folds linked pull requests per thread and folds them from the row that opened them", async () => {
+  await using screen = await setup();
+  state.projects = [repositoryProject];
+  state.pullRequests = [1, 2].map((number) => ({
+    host: "github.com",
+    repository: "owner/repo",
+    number,
+    url: `https://github.com/owner/repo/pull/${number}`,
+    source: "manual",
+    linkedAt: `2026-10-3${number}T00:00:00.000Z`,
+    snapshot: null,
+    stack: null,
+  }));
+  const otherThread = { ...threadRef, threadId: ThreadId.make("other-thread") };
+  const show = (ref: ScopedThreadRef) =>
+    act(async () => {
+      await screen.rerender(
+        <ThreadDetailsThreadPrRows threadRef={ref} project={repositoryProject as never} />,
+      );
+    });
+  await show(threadRef);
+  await screen.getByRole("button", { name: "Show 1 more" }).click();
+  const less = screen.getByRole("button", { name: "Show less" });
+  await expect.element(less).toBeVisible();
+  const list = screen.container.querySelector("[data-thread-details-pr-list]")!;
+  expect(less.element().compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+
+  await show(otherThread);
+  await expect.element(screen.getByRole("button", { name: "Show 1 more" })).toBeVisible();
+  await show(threadRef);
+  await expect.element(screen.getByRole("button", { name: "Show less" })).toBeVisible();
+});
+
 it("names the first linked issue and reveals more issues on demand", async () => {
   await using screen = await setup();
   const issue: ThreadIssueLink = {
@@ -443,6 +490,8 @@ it("names the first linked issue and reveals more issues on demand", async () =>
   await expect.element(extra).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Show 1 more" }).click();
   await expect.element(extra).toBeVisible();
+  // The details card leaves this list out of its density measurement.
+  expect(extra.element().closest("[data-thread-details-issue-list]")).not.toBeNull();
   await screen.getByRole("button", { name: "Show less" }).click();
   await expect.element(extra).not.toBeInTheDocument();
 });

@@ -1,4 +1,5 @@
 import { T, msg, useGT, useMessages } from "gt-react";
+import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -56,9 +57,11 @@ import {
   EraserIcon,
   GitForkIcon,
   MessageSquareIcon,
+  MonitorUpIcon,
 } from "lucide-react";
 
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+import { Tooltip, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   applyProviderInstanceSettings,
   brandProviderInstanceEntries,
@@ -78,6 +81,8 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
 import { T3Wordmark } from "../T3Wordmark";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 
 export type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 
@@ -86,6 +91,7 @@ export function V2LifecycleRow(props: {
   readonly environmentId: EnvironmentId;
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
+  readonly onRetryWorkspacePreparation?: (() => void) | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -95,15 +101,25 @@ export function V2LifecycleRow(props: {
 }) {
   const { item } = props;
   const gt = useGT();
+  const m = useMessages();
   if (item.type === "run_interrupt_result") {
     return (
-      <TimelineSystemDivider
-        label={gt("Run interrupted")}
-        detail={item.message}
-        icon={CircleStopIcon}
-        wrapDetail
-        placement="turn"
-      />
+      <>
+        <TimelineSystemDivider
+          label={gt("Run interrupted")}
+          detail={runStopReasonLabel(item.message, m)}
+          icon={CircleStopIcon}
+          wrapDetail
+          placement="turn"
+        />
+        {props.onRetryWorkspacePreparation ? (
+          <div className="flex justify-center pb-2">
+            <Button size="xs" variant="secondary" onClick={props.onRetryWorkspacePreparation}>
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : null}
+      </>
     );
   }
   if (item.type === "handoff") {
@@ -683,6 +699,7 @@ function SubagentTimelineLink(props: {
       <ThreadHoverCardPopup>
         <SubagentTimelineTooltip
           {...props}
+          remote={remote}
           elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
           model={agent?.model ?? null}
           modelSelection={agent?.modelSelection}
@@ -715,15 +732,22 @@ function SubagentTimelineTooltip(
   const environmentId = props.parentRef.environmentId;
   // Read providers only in the open popup to avoid per-row subscriptions.
   const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+    useAtomValue(
+      serverEnvironment.providersValueAtom(props.remote?.environmentId ?? environmentId),
+    ) ?? EMPTY_SERVER_PROVIDERS;
   const parent = useThreadShell(props.parentRef)?.source;
-  const child = useThreadShell(
-    props.threadId ? scopeThreadRef(environmentId, props.threadId) : null,
-  )?.source;
+  const childRef = props.threadId
+    ? scopeThreadRef(environmentId, props.threadId)
+    : props.remote
+      ? scopeThreadRef(props.remote.environmentId, props.remote.threadId)
+      : null;
+  const child = useThreadShell(childRef)?.source;
   const parentProject = useProject(
     parent ? scopeProjectRef(environmentId, parent.projectId) : null,
   );
-  const childProject = useProject(child ? scopeProjectRef(environmentId, child.projectId) : null);
+  const childProject = useProject(
+    child && childRef ? scopeProjectRef(childRef.environmentId, child.projectId) : null,
+  );
   return (
     <SubagentTooltipContent
       title={formatSubagentDisplayTitle(child?.title ?? props.title)}
@@ -733,7 +757,7 @@ function SubagentTimelineTooltip(
       modelSelection={props.modelSelection}
       provider={providers.find((provider) => provider.instanceId === props.providerInstanceId)}
       providers={providers}
-      driver={props.driver}
+      driver={props.remote === undefined ? props.driver : undefined}
       elapsed={props.elapsed}
       status={props.status}
       result={props.result}
@@ -833,35 +857,34 @@ function SwitchNote(props: {
   readonly failed?: boolean;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            data-model-switch-note
-            tabIndex={0}
-            className={cn(
-              "min-w-0 truncate text-muted-foreground",
-              props.handoff ? "text-label" : "text-meta",
-              props.failed && "text-error-foreground",
-            )}
-          />
-        }
-      >
-        {props.label}
-      </TooltipTrigger>
-      <TooltipPopup side="top">
-        {props.detail ? <span className="block">{props.detail}</span> : null}
-        {props.label}
-      </TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          data-model-switch-note
+          tabIndex={0}
+          className={cn(
+            "min-w-0 truncate text-muted-foreground",
+            props.handoff ? "text-label" : "text-meta",
+            props.failed && "text-error-foreground",
+          )}
+        />
+      }
+      label={
+        <>
+          {props.detail ? <span className="block">{props.detail}</span> : null}
+          {props.label}
+        </>
+      }
+    >
+      {props.label}
+    </SharedTooltipTrigger>
   );
 }
 
-export function HandoffRow(props: {
+function HandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
   readonly providers: ReadonlyArray<ServerProvider>;
-  readonly pending?: boolean;
   readonly failed?: boolean;
 }) {
   const gt = useGT();
@@ -871,7 +894,7 @@ export function HandoffRow(props: {
   const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
   return (
     <TimelineSystemDivider
-      label={props.pending ? gt("Context handoff pending") : gt("Context handoff")}
+      label={gt("Context handoff")}
       icon={ArrowRightLeftIcon}
       tone={props.failed ? "danger" : "neutral"}
       detail={
@@ -925,37 +948,79 @@ function HandoffEndpoint(props: {
     entry?.driverKind ?? ProviderDriverKind.make(props.instanceId),
   );
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
+    <SharedTooltipTrigger
+      render={
+        <span
+          tabIndex={0}
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ProviderInstanceIcon
+            driverKind={entry?.driverKind ?? ProviderDriverKind.make(props.instanceId)}
+            displayName={entry?.displayName ?? props.instanceId}
+            accentColor={entry?.accentColor}
+            acpRegistryAgentId={entry?.acpRegistryAgentId}
+            acpRegistryIconUrl={entry?.acpRegistryIconUrl}
+            showBadge={showBadge}
+            size="compact"
+            iconClassName={cn(showBadge && "opacity-60")}
+            indicatorBackground="var(--background)"
+          />
           <span
-            tabIndex={0}
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className={cn("truncate text-label", labelColor.className)}
+            style={labelColor.style}
           >
-            <ProviderInstanceIcon
-              driverKind={entry?.driverKind ?? ProviderDriverKind.make(props.instanceId)}
-              displayName={entry?.displayName ?? props.instanceId}
-              accentColor={entry?.accentColor}
-              acpRegistryAgentId={entry?.acpRegistryAgentId}
-              acpRegistryIconUrl={entry?.acpRegistryIconUrl}
-              showBadge={showBadge}
-              size="compact"
-              iconClassName={cn(showBadge && "opacity-60")}
-              indicatorBackground="var(--background)"
-            />
-            <span
-              className={cn("truncate text-label", labelColor.className)}
-              style={labelColor.style}
-            >
-              {label}
-            </span>
+            {label}
           </span>
-        }
+        </span>
+      }
+      label={
+        <>
+          <span className="block">{entry?.displayName ?? props.instanceId}</span>
+          <span className="block">{label}</span>
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * Where a thread that moved from another machine picks up; what is above it happened there.
+ * Drawn as a context handoff is, with the two machines in place of the two models.
+ */
+export function ThreadMoveRow(props: {
+  readonly fromEnvironmentId: EnvironmentId | null;
+  readonly toEnvironmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const machines = useEnvironmentMachines();
+  const from = useEnvironment(props.fromEnvironmentId);
+  const to = useEnvironment(props.toEnvironmentId);
+  const endpoint = (environment: NonNullable<typeof from>) => (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <EnvironmentMachineIcon
+        kind={machines.get(environment.environmentId) ?? "server"}
+        className="size-3 shrink-0"
       />
-      <TooltipPopup>
-        <span className="block">{entry?.displayName ?? props.instanceId}</span>
-        <span className="block">{label}</span>
-      </TooltipPopup>
-    </Tooltip>
+      <span className="truncate text-label">{environment.label}</span>
+    </span>
+  );
+  const arrives = to !== null && to.environmentId !== from?.environmentId ? to : null;
+  return (
+    <TimelineSystemDivider
+      icon={MonitorUpIcon}
+      // A read-only view has no environment of its own to name as the destination.
+      label={from !== null && arrives === null ? gt("Thread moved from") : gt("Thread moved")}
+      detail={
+        <span className="inline-flex min-w-0 flex-wrap items-center justify-center gap-1.5 text-muted-foreground">
+          {from === null ? gt("from another machine") : endpoint(from)}
+          {arrives !== null ? (
+            <>
+              <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+              {endpoint(arrives)}
+            </>
+          ) : null}
+        </span>
+      }
+    />
   );
 }

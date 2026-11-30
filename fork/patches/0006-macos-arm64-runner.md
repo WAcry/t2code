@@ -1,10 +1,10 @@
-# 使用 macOS 15 ARM runner 打包 fork
+# 使用 Xcode 27 ARM runner 打包 fork
 
-GitHub 多次在 `macos-26` ARM runner 接手任务前结束了候选构建。fork 的 ARM64 打包改用 `macos-15`，并选择镜像中的 Xcode 26.3，以便用 macOS 26 SDK 编译系统语音助手。
+GitHub 在多次尝试中未能为 `macos-15` ARM64 任务分配 runner。fork 改用 GitHub 托管的 `xcode-27` ARM64 runner。镜像的默认 Xcode 提供编译系统语音助手所需的 macOS SDK。
 
 ### 同步与退役
 
-更新 GitHub runner 镜像时核对 Xcode 路径。`macos-26` 可稳定分配时，可以恢复原有 runner 并退役此补丁。参见 [GitHub 的 macOS 15 ARM 镜像](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md#xcode)。
+上游的 macOS ARM64 runner 能稳定分配任务后，可恢复原有 runner 并退役此补丁。参见 [GitHub 托管 runner 列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)。
 
 ### 验证
 

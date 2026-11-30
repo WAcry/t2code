@@ -28,7 +28,7 @@ import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEvery
 import { startSlowRpcRequestToasts } from "./components/SlowRpcRequestToastCoordinator";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
 import { startGuideRunNotifications } from "./components/pullRequest/guide/PullRequestGuideRunCoordinator";
-import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL, IS_T2CODE_BUILD } from "./branding";
+import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
 import {
@@ -45,6 +45,7 @@ import {
   getClientSettings,
   getClientSettingsHydratedSnapshot,
   startLegacyLayoutSettingsMigration,
+  startLegacyThreadDetailsOrderMigration,
   startModelPreferencesMigration,
   subscribeClientSettings,
   subscribeClientSettingsHydration,
@@ -66,7 +67,7 @@ import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { m } from "./i18n/messages";
-import { startI18n, subscribeI18n } from "./i18n/runtime";
+import { startI18n, subscribeI18n, whenLocaleReady } from "./i18n/runtime";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
@@ -95,6 +96,9 @@ function startClientAppearance(): void {
     }
     if (previous?.chatWidth !== settings.chatWidth) {
       root.dataset.chatWidth = settings.chatWidth;
+    }
+    if (previous?.htmlPreviewWidth !== settings.htmlPreviewWidth) {
+      root.dataset.htmlPreviewWidth = settings.htmlPreviewWidth;
     }
     // Keep index.html's stored surface until hydration supplies the saved preference.
     if (getClientSettingsHydratedSnapshot() && appliedSurfaceStyle !== settings.surfaceStyle) {
@@ -179,15 +183,13 @@ function startDocumentTitle(router: AppRouter): void {
             ),
           );
     const title = resolveWindowTitle({
-      appDisplayName: IS_T2CODE_BUILD
-        ? APP_DISPLAY_NAME
-        : resolveServerBackedAppDisplayName({
-            baseName: APP_BASE_NAME,
-            fallbackDisplayName: APP_DISPLAY_NAME,
-            fallbackStageLabel: APP_STAGE_LABEL,
-            primaryServerVersion:
-              appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
-          }),
+      appDisplayName: resolveServerBackedAppDisplayName({
+        baseName: APP_BASE_NAME,
+        fallbackDisplayName: APP_DISPLAY_NAME,
+        fallbackStageLabel: APP_STAGE_LABEL,
+        primaryServerVersion:
+          appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
+      }),
       projectTitle: project?.title ?? null,
       threadTitle: thread?.title ?? null,
       ...(getClientSettings().screenReaderWindowTitle && {
@@ -298,6 +300,7 @@ export function startAppServices(): AppRouter {
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
   startLegacyLayoutSettingsMigration();
+  startLegacyThreadDetailsOrderMigration({ whenLocaleReady, translate: m });
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

@@ -101,6 +101,7 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import {
   useGitStackedAction,
@@ -130,7 +131,10 @@ import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state
 import { randomUUID } from "~/lib/utils";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { THREAD_DETAILS_PANEL_LABEL_CLASS } from "./chat/threadDetailsPanelStyles";
+import {
+  THREAD_DETAILS_PANEL_LABEL_CLASS,
+  THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+} from "./chat/threadDetailsPanelStyles";
 import { getSourceControlPresentation } from "~/sourceControlPresentation";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
@@ -156,6 +160,8 @@ interface GitActionsViewProps {
   /** "shortcut" keeps the commit and push shortcut and its dialogs live. */
   presentation?: "shortcut" | "toolbar";
   displayMode?: "panel";
+  /** In the panel, a row of its own instead of the branch row's end, so it leads with its quick action. */
+  ownRow?: boolean;
   compact?: boolean;
   listenForShortcuts?: boolean;
   /**
@@ -332,17 +338,12 @@ function GitActionProgressButtonContent({
       role="status"
     >
       <Spinner aria-hidden="true" className="row-start-1 -mx-0.5 shrink-0" />
-      <p
-        className={cn(
-          "row-start-1 min-w-0 self-baseline truncate text-left",
-          THREAD_DETAILS_PANEL_LABEL_CLASS,
-        )}
-      >
+      <p className={cn("row-start-1 min-w-0 truncate text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
         {progress.status}
       </p>
       <GitActionElapsedTime
         startedAtMs={progress.startedAtMs}
-        className="col-start-3 row-start-1 self-baseline text-caption tabular-nums text-dim-foreground"
+        className="col-start-3 row-start-1 text-caption tabular-nums text-dim-foreground"
       />
       <div
         className={cn(
@@ -351,18 +352,14 @@ function GitActionProgressButtonContent({
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <p className="truncate pt-0.5 text-left text-caption text-muted-foreground" />
-              }
-            >
-              {progress.output}
-            </TooltipTrigger>
-            <TooltipPopup side="bottom" className="max-w-96 break-words">
-              {progress.output}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={<p className="truncate pt-0.5 text-left text-caption text-muted-foreground" />}
+            label={progress.output}
+            side="bottom"
+            className="max-w-96 break-words"
+          >
+            {progress.output}
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>
@@ -389,18 +386,14 @@ function GitActionSuccessButtonContent({ success }: { success: InlineGitActionSu
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <p className="truncate pt-0.5 text-left text-caption text-muted-foreground" />
-              }
-            >
-              {success.description}
-            </TooltipTrigger>
-            <TooltipPopup side="bottom" className="max-w-96 break-words">
-              {success.description}
-            </TooltipPopup>
-          </Tooltip>
+          <SharedTooltipTrigger
+            render={<p className="truncate pt-0.5 text-left text-caption text-muted-foreground" />}
+            label={success.description}
+            side="bottom"
+            className="max-w-96 break-words"
+          >
+            {success.description}
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>
@@ -430,6 +423,7 @@ function CheckoutGitActionsControl({
   listenForShortcuts = true,
   onShortcutHostChange,
   displayMode,
+  ownRow = false,
   target,
   threadRef: activeThreadRef,
   owner,
@@ -468,6 +462,10 @@ function CheckoutGitActionsControl({
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [failedCommitMessage, setFailedCommitMessage] = useState("");
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
+  const [featureCommitSelection, setFeatureCommitSelection] = useState<{
+    readonly createdBranch: string | null;
+  } | null>(null);
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
@@ -550,6 +548,19 @@ function CheckoutGitActionsControl({
       : gt("vs {ref}", { ref: resolvedChangesTotals.baseRef })
     : null;
 
+  const [selectionBranch, setSelectionBranch] = useState(gitStatusForActions?.refName ?? null);
+  // Status can announce the checkout before the commit action reports its outcome.
+  if (
+    gitStatusForActions &&
+    selectionBranch !== gitStatusForActions.refName &&
+    featureCommitSelection?.createdBranch !== null
+  ) {
+    setSelectionBranch(gitStatusForActions.refName);
+    setFeatureCommitSelection(null);
+    if (featureCommitSelection?.createdBranch !== gitStatusForActions.refName) {
+      setExcludedFiles(new Set());
+    }
+  }
   // Changed-file paths resolve against the worktree root from this status snapshot.
   const workingTreeRoot = gitStatusForActions?.workingTree.rootPath ?? null;
   const initAction = useVcsInitAction(sourceControlScope);
@@ -678,6 +689,10 @@ function CheckoutGitActionsControl({
 
     const scopedToastData = threadToastData ? { ...threadToastData } : undefined;
     const actionId = randomUUID();
+    const submittedSelection =
+      action === "commit" && featureBranch && filePaths ? { createdBranch: null } : null;
+    let createdBranch: string | undefined;
+    if (submittedSelection) setFeatureCommitSelection(submittedSelection);
 
     const result = await runImmediateGitAction.run({
       actionId,
@@ -687,7 +702,20 @@ function CheckoutGitActionsControl({
       ...(filePaths ? { filePaths } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
+      onProgress: (event) => {
+        if (event.kind === "action_failed") createdBranch = event.createdBranch;
+      },
     });
+
+    if (submittedSelection) {
+      setFeatureCommitSelection((current) =>
+        current === submittedSelection
+          ? createdBranch === undefined
+            ? null
+            : { createdBranch }
+          : current,
+      );
+    }
 
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) {
@@ -711,6 +739,9 @@ function CheckoutGitActionsControl({
     }
 
     const actionResult = result.value;
+    if (actionResult.commit.status === "created") {
+      setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+    }
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
     if (isPanel && !fromShortcut) {
@@ -935,7 +966,6 @@ function CheckoutGitActionsControl({
       setFailedCommitMessage((current) => current || commitMessage);
     });
   };
-
   const openChangedFileInEditor = (filePath: string) => {
     if (workingTreeRoot === null) {
       toastManager.add({
@@ -1184,14 +1214,45 @@ function CheckoutGitActionsControl({
         SourceControlIcon={SourceControlIcon}
       />
       <MenuItemLabel>{quickAction.label}</MenuItemLabel>
-      {showChanges ? changesSummary : null}
+      {/* A panel row of its own keeps the Changes row under it. */}
+      {showChanges && displayMode !== "panel" ? changesSummary : null}
     </ThreadDetailsControl>
+  );
+  const panelQuickActionRow = gitActionProgress ? (
+    <ThreadDetailsControl className="flex-1" multiline disabled aria-labelledby={progressLabelId}>
+      <GitActionProgressButtonContent id={progressLabelId} progress={gitActionProgress} />
+    </ThreadDetailsControl>
+  ) : visibleInlineSuccess ? (
+    <ThreadDetailsControl multiline disabled>
+      <GitActionSuccessButtonContent success={visibleInlineSuccess} />
+    </ThreadDetailsControl>
+  ) : quickActionDisabledReason ? (
+    <Popover>
+      <PopoverTrigger openOnHover render={panelQuickAction} />
+      <PopoverPopup tooltipStyle side="bottom" align="start">
+        {quickActionDisabledReason}
+      </PopoverPopup>
+    </Popover>
+  ) : (
+    panelQuickAction
   );
 
   if (!gitCwd) return null;
 
   return (
     <>
+      {presentation !== "shortcut" && displayMode === "panel" && ownRow && isRepo && showActions ? (
+        quietEmptyDraft ? (
+          <div className={THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS}>
+            <SourceControlIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <MenuItemLabel>
+              <T>Git actions</T>
+            </MenuItemLabel>
+          </div>
+        ) : (
+          panelQuickActionRow
+        )
+      ) : null}
       {presentation === "shortcut" ? null : displayMode === "panel" &&
         (isRepo || compactNonRepo) ? (
         showActions || menuFooter ? (
@@ -1348,29 +1409,7 @@ function CheckoutGitActionsControl({
           onPointerEnter={hasGitMenuContent ? undefined : refreshStatusForEmptyMenu}
           onFocus={hasGitMenuContent ? undefined : refreshStatusForEmptyMenu}
         >
-          {!showActions || quietEmptyDraft ? null : gitActionProgress ? (
-            <ThreadDetailsControl
-              className="flex-1"
-              multiline
-              disabled
-              aria-labelledby={progressLabelId}
-            >
-              <GitActionProgressButtonContent id={progressLabelId} progress={gitActionProgress} />
-            </ThreadDetailsControl>
-          ) : visibleInlineSuccess ? (
-            <ThreadDetailsControl multiline disabled>
-              <GitActionSuccessButtonContent success={visibleInlineSuccess} />
-            </ThreadDetailsControl>
-          ) : quickActionDisabledReason ? (
-            <Popover>
-              <PopoverTrigger openOnHover render={panelQuickAction} />
-              <PopoverPopup tooltipStyle side="bottom" align="start">
-                {quickActionDisabledReason}
-              </PopoverPopup>
-            </Popover>
-          ) : (
-            panelQuickAction
-          )}
+          {!showActions || quietEmptyDraft ? null : panelQuickActionRow}
           {showActions ? (
             <Menu
               onOpenChange={(open) => {
@@ -1402,46 +1441,14 @@ function CheckoutGitActionsControl({
 
       {isPanel && showChanges && isRepo && (displayMode === "panel" || !quietEmptyDraft) ? (
         <div className="col-span-2 min-w-0">
-          <Tooltip>
-            <TooltipTrigger
-              render={<ThreadDetailsControl disabled={!onOpenChanges} onClick={onOpenChanges} />}
-            >
-              <FileDiffIcon aria-hidden />
-              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                <span className="shrink-0">
-                  <T>Changes</T>
-                </span>
-                {changesBaseLabel ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={<span className="min-w-0 truncate text-muted-foreground" />}
-                    >
-                      {changesBaseLabel}
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">{changesBaseLabel}</TooltipPopup>
-                  </Tooltip>
-                ) : null}
-                <span className="ms-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
-                  <span
-                    className={
-                      changesTotals?.insertions ? "text-diff-addition" : "text-muted-foreground"
-                    }
-                  >
-                    +{formatDiffCount(changesTotals?.insertions ?? 0)}
-                  </span>
-                  <span
-                    className={
-                      changesTotals?.deletions ? "text-diff-deletion" : "text-muted-foreground"
-                    }
-                  >
-                    -{formatDiffCount(changesTotals?.deletions ?? 0)}
-                  </span>
-                </span>
-              </span>
-            </TooltipTrigger>
-            {changesBreakdown && (changesTotals.insertions > 0 || changesTotals.deletions > 0) ? (
-              // Base UI fixes the popup width on open; remeasure when the breakdown changes.
-              <TooltipPopup key={JSON.stringify(changesBreakdown)} side="bottom">
+          <SharedTooltipTrigger
+            render={<ThreadDetailsControl disabled={!onOpenChanges} onClick={onOpenChanges} />}
+            side="bottom"
+            disabled={
+              !changesBreakdown || (changesTotals.insertions === 0 && changesTotals.deletions === 0)
+            }
+            label={
+              changesBreakdown && (changesTotals.insertions > 0 || changesTotals.deletions > 0) ? (
                 <ChangeBreakdownGrid
                   breakdown={changesBreakdown}
                   total={{
@@ -1449,15 +1456,53 @@ function CheckoutGitActionsControl({
                     deletions: changesTotals.deletions,
                   }}
                 />
-              </TooltipPopup>
-            ) : null}
-          </Tooltip>
+              ) : null
+            }
+          >
+            <FileDiffIcon aria-hidden />
+            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+              <span className="shrink-0">
+                <T>Changes</T>
+              </span>
+              {changesBaseLabel ? (
+                <SharedTooltipTrigger
+                  // A squeezed details card drops the base to keep its rows short.
+                  render={
+                    <span className="min-w-0 truncate text-muted-foreground in-data-thread-details-squeezed:hidden" />
+                  }
+                  label={changesBaseLabel}
+                  className="max-w-96 break-words"
+                >
+                  {changesBaseLabel}
+                </SharedTooltipTrigger>
+              ) : null}
+              <span className="ms-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
+                <span
+                  className={
+                    changesTotals?.insertions ? "text-diff-addition" : "text-muted-foreground"
+                  }
+                >
+                  +{formatDiffCount(changesTotals?.insertions ?? 0)}
+                </span>
+                <span
+                  className={
+                    changesTotals?.deletions ? "text-diff-deletion" : "text-muted-foreground"
+                  }
+                >
+                  -{formatDiffCount(changesTotals?.deletions ?? 0)}
+                </span>
+              </span>
+            </span>
+          </SharedTooltipTrigger>
         </div>
       ) : null}
 
       <GitCommitDialog
         open={isCommitDialogOpen}
-        onOpenChange={setIsCommitDialogOpen}
+        onOpenChange={(open) => {
+          setIsCommitDialogOpen(open);
+          if (!open) setExcludedFiles(new Set());
+        }}
         gitStatus={gitStatusForActions}
         isDefaultRef={isDefaultRef}
         canWriteSourceControl={canWriteSourceControl}
@@ -1467,6 +1512,8 @@ function CheckoutGitActionsControl({
         onOpenFile={openChangedFileInEditor}
         onSubmit={runCommitDialog}
         retainedMessage={failedCommitMessage}
+        excludedFiles={excludedFiles}
+        onExcludedFilesChange={setExcludedFiles}
       />
 
       {showActions ? (
@@ -1496,7 +1543,7 @@ function CheckoutGitActionsControl({
               <p className="text-caption text-muted-foreground">{featureBranchUnavailableReason}</p>
             )}
           </DialogHeader>
-          <DialogFooter variant="bare" className="sm:flex-wrap sm:items-center">
+          <DialogFooter variant="bare" className="sm:items-center">
             <Button
               className="w-full sm:mr-auto sm:w-auto"
               variant="secondary"

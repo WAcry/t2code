@@ -178,9 +178,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     "cloud.server_self_update.update",
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
     if (isForkCliReleaseVersion(packageJson.version)) {
-      return yield* failWith(
-        `Install new t2code releases manually from ${FORK_CLI_RELEASES_PAGE_URL}.`,
-      );
+      return yield* failWith(`Install updates manually from ${FORK_CLI_RELEASES_PAGE_URL}.`);
     }
     const policyRefusal = managedUpdateRefusal(
       policy.document,

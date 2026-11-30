@@ -8,6 +8,7 @@ import * as NodeUtil from "node:util";
 
 const upstream = "pingdotgg/t3code";
 const upstreamUrl = `https://github.com/${upstream}.git`;
+const upstreamMainRef = "refs/heads/main";
 const prRef = "refs/pull/28845/head";
 const manifestPath = ".github/fork-nightly.json";
 const forkMain = "refs/remotes/origin/main";
@@ -100,11 +101,11 @@ function readStack(head) {
   ) {
     throw new Error("补丁栈必须从 0000 开始，编号按提交顺序递增，且不能重复。");
   }
-  const [upstreamCommit, prCommit, ...otherParents] = parentsOf(base);
-  if (upstreamCommit === undefined || prCommit === undefined || otherParents.length !== 0) {
-    throw new Error("集成基线必须有两个直接父提交，依次为 upstream nightly 和 PR #28845。");
+  const [upstreamBaseCommit, prCommit, ...otherParents] = parentsOf(base);
+  if (upstreamBaseCommit === undefined || prCommit === undefined || otherParents.length !== 0) {
+    throw new Error("集成基线必须有两个直接父提交，依次为上游基线和 PR #28845。");
   }
-  return { head, base, upstreamCommit, prCommit, patches };
+  return { head, base, upstreamBaseCommit, prCommit, patches };
 }
 
 function readManifest(ref) {
@@ -113,6 +114,7 @@ function readManifest(ref) {
   if (
     !nightlyPattern.test(manifest.upstreamTag) ||
     !shaPattern.test(manifest.upstreamCommit) ||
+    (manifest.upstreamMainCommit !== undefined && !shaPattern.test(manifest.upstreamMainCommit)) ||
     !shaPattern.test(manifest.prCommit) ||
     !manifest.releaseTag?.startsWith(prefix) ||
     !positiveInteger.test(manifest.releaseTag.slice(prefix.length)) ||
@@ -134,7 +136,8 @@ function readRevision(ref) {
   const stack = readStack(stackHead);
   if (
     stack.base !== manifest.integrationCommit ||
-    stack.upstreamCommit !== manifest.upstreamCommit ||
+    stack.upstreamBaseCommit !== (manifest.upstreamMainCommit ?? manifest.upstreamCommit) ||
+    !isAncestor(manifest.upstreamCommit, stack.upstreamBaseCommit) ||
     stack.prCommit !== manifest.prCommit
   ) {
     throw new Error("发布清单中的集成提交和上游来源与补丁栈不符。");
@@ -200,6 +203,17 @@ function resolvePr(reviewed, pinned) {
   return reviewed;
 }
 
+function resolveUpstreamBase(nightly, reviewedMain) {
+  if (reviewedMain === undefined) return nightly.upstreamCommit;
+  if (!shaPattern.test(reviewedMain) || fetchUpstreamRef(upstreamMainRef) !== reviewedMain) {
+    throw new Error("请使用已审查的上游 main 当前完整 SHA。");
+  }
+  if (!isAncestor(nightly.upstreamCommit, reviewedMain)) {
+    throw new Error(`上游 main 不包含 nightly ${nightly.upstreamTag}。`);
+  }
+  return reviewedMain;
+}
+
 function mergeTree(left, right, base) {
   return git(
     "merge-tree",
@@ -211,50 +225,63 @@ function mergeTree(left, right, base) {
   );
 }
 
-function makeIntegration(stack, nightly, prCommit, manual) {
-  const { upstreamTag, upstreamCommit } = nightly;
-  const message = `Merge ${upstreamTag} and PR #28845`;
+function makeIntegration(stack, nightly, upstreamBaseCommit, prCommit, manual) {
+  const source =
+    upstreamBaseCommit === nightly.upstreamCommit ? nightly.upstreamTag : "upstream main";
+  const message = `Merge ${source} and PR #28845`;
   const commit = (tree, pr) =>
-    git("commit-tree", tree, "-p", upstreamCommit, "-p", pr, "-m", message);
+    git("commit-tree", tree, "-p", upstreamBaseCommit, "-p", pr, "-m", message);
   if (manual !== undefined) {
     const sha = resolveCommit(manual);
-    if (parentsOf(sha).join(" ") !== `${upstreamCommit} ${prCommit}`) {
-      throw new Error("手动集成提交的父节点须依次是目标 nightly 和固定的 PR。");
+    if (parentsOf(sha).join(" ") !== `${upstreamBaseCommit} ${prCommit}`) {
+      throw new Error("手动集成提交的父节点须依次是目标上游基线和固定的 PR。");
     }
     return sha;
   }
-  if (stack.upstreamCommit === upstreamCommit && stack.prCommit === prCommit) return stack.base;
+  if (stack.upstreamBaseCommit === upstreamBaseCommit && stack.prCommit === prCommit) {
+    return stack.base;
+  }
   try {
-    if (isAncestor(prCommit, upstreamCommit)) {
-      return commit(git("rev-parse", `${upstreamCommit}^{tree}`), prCommit);
+    if (isAncestor(prCommit, upstreamBaseCommit)) {
+      return commit(git("rev-parse", `${upstreamBaseCommit}^{tree}`), prCommit);
     }
     if (
-      !isAncestor(stack.upstreamCommit, upstreamCommit) ||
+      !isAncestor(stack.upstreamBaseCommit, upstreamBaseCommit) ||
       !isAncestor(stack.prCommit, prCommit)
     ) {
-      return commit(mergeTree(upstreamCommit, prCommit), prCommit);
+      return commit(mergeTree(upstreamBaseCommit, prCommit), prCommit);
     }
-    // Retain reviewed resolutions before applying newer nightly and PR history in order.
-    const nightlyBase =
-      stack.upstreamCommit === upstreamCommit
+    // Retain reviewed resolutions before applying newer upstream and PR history in order.
+    const updatedBase =
+      stack.upstreamBaseCommit === upstreamBaseCommit
         ? stack.base
-        : commit(mergeTree(upstreamCommit, stack.base, stack.upstreamCommit), stack.prCommit);
+        : commit(
+            mergeTree(upstreamBaseCommit, stack.base, stack.upstreamBaseCommit),
+            stack.prCommit,
+          );
     return stack.prCommit === prCommit
-      ? nightlyBase
-      : commit(mergeTree(nightlyBase, prCommit, stack.prCommit), prCommit);
+      ? updatedBase
+      : commit(mergeTree(updatedBase, prCommit, stack.prCommit), prCommit);
   } catch (error) {
     throw new Error(
-      `集成 nightly 与分栏 PR 时发生冲突。请审查冲突并通过 --integration 指定合并提交。\n${error.message}`,
+      `集成上游基线与分栏 PR 时发生冲突。请审查冲突并通过 --integration 指定合并提交。\n${error.message}`,
       { cause: error },
     );
   }
 }
 
-function report(stack, nightly, prCommit) {
+function report(stack, manifest, nightly, upstreamBaseCommit, prCommit) {
+  const previousNightly = manifest?.upstreamCommit ?? stack.upstreamBaseCommit;
   const sources = [
-    ["nightly", stack.upstreamCommit, nightly.upstreamCommit],
+    ["nightly", previousNightly, nightly.upstreamCommit],
     ["PR #28845", stack.prCommit, prCommit],
   ];
+  if (
+    stack.upstreamBaseCommit !== previousNightly ||
+    upstreamBaseCommit !== nightly.upstreamCommit
+  ) {
+    sources.splice(1, 0, ["上游集成基线", stack.upstreamBaseCommit, upstreamBaseCommit]);
+  }
   console.log(`目标 ${nightly.upstreamTag}`);
   for (const [label, old, next] of sources) {
     console.log(
@@ -279,8 +306,14 @@ function report(stack, nightly, prCommit) {
   }
 }
 
-function sync(stack, nightly, prCommit, options) {
-  const integration = makeIntegration(stack, nightly, prCommit, options.integration);
+function sync(stack, nightly, upstreamBaseCommit, prCommit, options) {
+  const integration = makeIntegration(
+    stack,
+    nightly,
+    upstreamBaseCommit,
+    prCommit,
+    options.integration,
+  );
   const name = `${nightly.upstreamTag}-${prCommit.slice(0, 8)}-${Date.now()}`;
   const branch = `fork-sync/${name}`;
   const root = git("rev-parse", "--show-toplevel");
@@ -356,12 +389,22 @@ function candidate(options) {
   const previous = readManifest(main);
   const { stack } = readRevision(options.stack ?? main);
   if (previous.integrationCommit !== undefined) readRevision(main);
+  const previousBase = previous.upstreamMainCommit ?? previous.upstreamCommit;
   const nightly = resolveNightly(
     options["upstream-tag"] ??
-      (stack.upstreamCommit === previous.upstreamCommit ? previous.upstreamTag : undefined),
+      (stack.upstreamBaseCommit === previousBase ? previous.upstreamTag : undefined),
   );
-  if (nightly.upstreamCommit !== stack.upstreamCommit) {
-    throw new Error("目标 nightly 与补丁栈的集成基线不符。换用正确的 --upstream-tag 或先同步。");
+  if (!isAncestor(nightly.upstreamCommit, stack.upstreamBaseCommit)) {
+    throw new Error("补丁栈的集成基线不包含目标 nightly。换用正确的 --upstream-tag 或先同步。");
+  }
+  const upstreamMainCommit =
+    nightly.upstreamCommit === stack.upstreamBaseCommit ? undefined : stack.upstreamBaseCommit;
+  if (
+    upstreamMainCommit !== undefined &&
+    upstreamMainCommit !== previous.upstreamMainCommit &&
+    !isAncestor(upstreamMainCommit, fetchUpstreamRef(upstreamMainRef))
+  ) {
+    throw new Error("补丁栈的上游基线不在当前上游 main 的历史中。");
   }
   if (
     stack.prCommit !== previous.prCommit &&
@@ -384,6 +427,7 @@ function candidate(options) {
   const releaseTag = `${prefix}${revision}`;
   const manifest = {
     ...nightly,
+    ...(upstreamMainCommit === undefined ? {} : { upstreamMainCommit }),
     prCommit: stack.prCommit,
     integrationCommit: stack.base,
     releaseTag,
@@ -408,13 +452,17 @@ function candidate(options) {
 function main([command, ...args]) {
   const readOptions = { ref: { type: "string" } };
   const sourceOptions = { stack: { type: "string" }, "upstream-tag": { type: "string" } };
+  const syncSourceOptions = {
+    ...sourceOptions,
+    "upstream-main": { type: "string" },
+    pr: { type: "string" },
+  };
   const commandOptions = {
     status: readOptions,
     check: readOptions,
-    report: { ...sourceOptions, pr: { type: "string" } },
+    report: syncSourceOptions,
     sync: {
-      ...sourceOptions,
-      pr: { type: "string" },
+      ...syncSourceOptions,
       worktree: { type: "string" },
       integration: { type: "string" },
     },
@@ -422,8 +470,8 @@ function main([command, ...args]) {
   };
   if (command === undefined || command === "--help" || args.includes("--help")) {
     console.log(`node fork/tools/t2code.mjs status|check [--ref REF]
-node fork/tools/t2code.mjs report [--stack REF] [--upstream-tag TAG] [--pr SHA]
-node fork/tools/t2code.mjs sync [--stack REF] [--upstream-tag TAG] [--pr SHA] [--worktree PATH] [--integration REF]
+node fork/tools/t2code.mjs report [--stack REF] [--upstream-tag TAG] [--upstream-main SHA] [--pr SHA]
+node fork/tools/t2code.mjs sync [--stack REF] [--upstream-tag TAG] [--upstream-main SHA] [--pr SHA] [--worktree PATH] [--integration REF]
 node fork/tools/t2code.mjs candidate [--stack REF] [--upstream-tag TAG] [--revision N]`);
     return;
   }
@@ -441,18 +489,21 @@ node fork/tools/t2code.mjs candidate [--stack REF] [--upstream-tag TAG] [--revis
     values.ref ?? values.stack ?? (command === "status" || command === "check" ? "HEAD" : forkMain),
   );
   if (command === "status") {
-    if (manifest) console.log(`发布 ${manifest.releaseTag}`);
+    if (manifest) console.log(`发布 ${manifest.releaseTag}\nNightly ${manifest.upstreamCommit}`);
     console.log(
-      `补丁栈 ${stack.head}\n集成基线 ${stack.base}\nNightly ${stack.upstreamCommit}\nPR #28845 ${stack.prCommit}`,
+      `补丁栈 ${stack.head}\n集成基线 ${stack.base}\n上游基线 ${stack.upstreamBaseCommit}\nPR #28845 ${stack.prCommit}`,
     );
     for (const patch of stack.patches) console.log(`${patch.commit.slice(0, 12)} ${patch.subject}`);
   } else if (command === "check") {
     console.log(`结构校验通过，${stack.patches.length} 个补丁。`);
   } else {
     const nightly = resolveNightly(values["upstream-tag"]);
+    const upstreamBaseCommit = resolveUpstreamBase(nightly, values["upstream-main"]);
     const prCommit = resolvePr(values.pr, stack.prCommit);
-    if (command === "report") report(stack, nightly, prCommit);
-    if (command === "sync") sync(stack, nightly, prCommit, { ...values, worktree });
+    if (command === "report") report(stack, manifest, nightly, upstreamBaseCommit, prCommit);
+    if (command === "sync") {
+      sync(stack, nightly, upstreamBaseCommit, prCommit, { ...values, worktree });
+    }
   }
 }
 

@@ -188,14 +188,6 @@ jobs:
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
-      - name: Select Xcode 26 for the fork macOS 15 runner
-        if: inputs.t2code_build && inputs.runner == 'macos-15'
-        shell: bash
-        run: |
-          developer_dir=/Applications/Xcode_26.3.app/Contents/Developer
-          DEVELOPER_DIR="$developer_dir" xcodebuild -version
-          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
-
       # pnpm checks the lockfile and policy before reusing this result. A missing
       # artifact leaves the cache empty, so installation runs the checks again.
       - name: Download dependency verification
@@ -241,7 +233,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
-          key: resource-monitor-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
+          key: resource-monitor-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
 
       - name: Cache Linux capture helpers
         if: inputs.platform == 'linux'
@@ -310,6 +302,15 @@ jobs:
           name: js-bundle
           path: apps
 
+      - name: Restore web asset manifest
+        shell: bash
+        run: |
+          client=apps/server/dist/client
+          if [[ -f "$client/vite-manifest.release.json" ]]; then
+            mkdir -p "$client/.vite"
+            mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          fi
+
       - name: Install cargo-xwin
         if: inputs.platform == 'win' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -360,7 +361,6 @@ jobs:
         run: |
           brand=production
           if [[ "${{ inputs.version }}" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
-          if [[ "$T3CODE_T2CODE_BUILD" == true ]]; then brand=t2code; fi
           node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
 
       - name: Resolve target Node.js for the CLI executable
@@ -928,16 +928,12 @@ jobs:
 
       - name: Verify packaged natives
         shell: bash
-        env:
-          T2CODE_BUILD: ${{ inputs.t2code_build }}
         run: |
           set -euo pipefail
           tar -C verify -xf verify/unpacked.tar
-          args=()
-          if [[ "$T2CODE_BUILD" == true ]]; then args+=(--t2code-build); fi
           node verify/verify-windows-desktop-artifact.mjs \
             --app-dir "$(cygpath -w "$PWD/verify/$UNPACKED_DIR")" \
-            --arch "${{ inputs.arch }}" --build-version "${{ inputs.version }}" --verbose "${args[@]}"
+            --arch "${{ inputs.arch }}" --build-version "${{ inputs.version }}" --verbose
 
       - name: Smoke-test CLI archive
         if: inputs.cli_archive
