@@ -2,8 +2,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   workflowReferenceIssue,
   workflowReferencePullRequest,
+  workflowReferenceThreadId,
 } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId, ThreadId, type WorkflowRunReference } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type WorkflowRunSubject } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { FileCode2Icon, WorkflowIcon } from "lucide-react";
@@ -11,6 +12,7 @@ import { lazy, Suspense, useState, type MouseEvent } from "react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { type FileContextMenuAction, useFileContextMenu } from "../../fileContextMenu";
+import { isElectron } from "../../env";
 import { openThreadToTheSide } from "../../layout/layoutDrag";
 import { selectFocusedPane } from "../../layout/layoutModel";
 import { useLayoutStore } from "../../layout/layoutStore";
@@ -141,11 +143,22 @@ export function WorkflowsPage() {
   const paneOpen = pane.pane !== undefined;
   const shownTab = activeWorkflowPaneTab(pane);
   // Opening something pins the run it is from, so the address keeps naming the run it belongs to.
+  // A tab of another run's starts a pane of that run's own.
   const togglePane = (runId: string, tab: Parameters<typeof toggleWorkflowPaneTab>[1]) =>
-    select({ ...env, run: runId, ...toggleWorkflowPaneTab(pane, tab) });
+    select({
+      ...env,
+      run: runId,
+      ...toggleWorkflowPaneTab(runId === search.run ? pane : {}, tab),
+    });
 
-  const openReferenceBeside = (runId: string, reference: WorkflowRunReference) => {
+  const openReferenceBeside = (runId: string, reference: WorkflowRunSubject) => {
     if (environmentId === null) return;
+    // A thread opens as an agent's does, to the side.
+    const threadId = workflowReferenceThreadId(reference);
+    if (threadId !== null) {
+      openThreadToTheSide(scopeThreadRef(environmentId, ThreadId.make(threadId)));
+      return;
+    }
     const focusedPane = selectFocusedPane(useLayoutStore.getState().layout);
     const issue = workflowReferenceIssue(reference);
     if (issue !== null) {
@@ -407,6 +420,7 @@ export function WorkflowsPage() {
             className="min-h-0 w-full shrink-0 md:w-1/2 md:max-w-2xl md:border-s md:border-divider"
           >
             <WorkflowPane
+              electron={isElectron}
               environmentId={environmentId}
               runId={search.run ?? null}
               state={pane}

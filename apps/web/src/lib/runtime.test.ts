@@ -25,8 +25,14 @@ describe("web runtime relay telemetry policy", () => {
       surface: "ordinary browser",
       desktopBridge: undefined,
     },
-  ])("blocks relay export from $surface", async ({ desktopBridge }) => {
+    {
+      surface: "hosted web",
+      desktopBridge: undefined,
+      hostedChannel: "latest",
+    },
+  ])("blocks relay export from $surface", async ({ desktopBridge, hostedChannel }) => {
     vi.resetModules();
+    vi.stubEnv("VITE_HOSTED_APP_CHANNEL", hostedChannel);
     vi.stubEnv("T3CODE_TELEMETRY_ENABLED", "true");
     vi.stubEnv("T3CODE_OTEL_SDK_DISABLED", "false");
     vi.stubEnv("OTEL_SDK_DISABLED", "false");

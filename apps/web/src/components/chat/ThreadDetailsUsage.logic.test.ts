@@ -8,7 +8,15 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { foldLimitRows, poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  foldLimitRows,
+  groupLimitRows,
+  isWideLimitLabel,
+  limitTone,
+  poolSources,
+  resolveThreadDetailsLimits,
+  resolveThreadHttpQuotas,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -147,34 +155,35 @@ describe("resolveThreadDetailsLimits", () => {
 });
 
 describe("foldLimitRows", () => {
-  const antigravity = ProviderDriverKind.make("antigravity");
   const row = (
     id: string,
     kind: "session" | "weekly",
     usedPercent: number,
-    driver: ProviderDriverKind = antigravity,
+    driver: ProviderDriverKind = claude,
   ) => ({ driver, window: { id, kind, label: id, usedPercent } });
   const ids = (rows: ReadonlyArray<{ readonly window: { readonly id: string } }>) =>
     rows.map((entry) => entry.window.id);
 
-  it("shows the rows of the thread's model, else the nearest per period, and never hides a low one", () => {
+  it("shows the nearest per period when no model is selected, and never hides a low one", () => {
     const rows = [
-      row("3p-5h", "session", 0),
-      row("gemini-5h", "session", 17),
-      row("3p-weekly", "weekly", 0),
-      row("gemini-weekly", "weekly", 6),
+      row("five_hour_a", "session", 0),
+      row("five_hour_b", "session", 17),
+      row("seven_day_a", "weekly", 0),
+      row("seven_day_b", "weekly", 6),
     ];
-    expect(ids(foldLimitRows(rows, "gemini-4-neon").shown)).toEqual(["gemini-5h", "gemini-weekly"]);
-    expect(ids(foldLimitRows(rows, "claude-opus-5-5").hidden)).toEqual([
-      "gemini-5h",
-      "gemini-weekly",
-    ]);
-    expect(ids(foldLimitRows(rows, null).shown)).toEqual(["gemini-5h", "gemini-weekly"]);
-    const spent = [...rows.slice(0, 3), row("gemini-weekly", "weekly", 100)];
-    expect(ids(foldLimitRows(spent, "claude-opus-5-5").shown)).toEqual([
-      "3p-5h",
-      "3p-weekly",
-      "gemini-weekly",
+    expect(ids(foldLimitRows(rows, null).shown)).toEqual(["five_hour_b", "seven_day_b"]);
+    const spent = [...rows.slice(0, 3), row("seven_day_b", "weekly", 100)];
+    expect(ids(foldLimitRows(spent, null).shown)).toEqual(["five_hour_b", "seven_day_b"]);
+    const lowExtra = [
+      row("five_hour_a", "session", 100),
+      row("five_hour_b", "session", 90),
+      row("seven_day_a", "weekly", 0),
+      row("seven_day_b", "weekly", 6),
+    ];
+    expect(ids(foldLimitRows(lowExtra, null).shown)).toEqual([
+      "five_hour_a",
+      "five_hour_b",
+      "seven_day_b",
     ]);
   });
 
@@ -188,5 +197,99 @@ describe("foldLimitRows", () => {
     expect(ids(foldLimitRows(rows, "claude-opus-5-5").hidden)).toEqual(["seven_day_sonnet"]);
     expect(foldLimitRows(rows.slice(0, 2), "claude-opus-5-5").hidden).toEqual([]);
     expect(foldLimitRows(rows.slice(0, 3), "claude-opus-5-5").hidden).toEqual([]);
+  });
+
+  it("never folds a window projected to run out before it resets", () => {
+    const rows = [
+      row("five_hour", "session", 40, claude),
+      row("seven_day", "weekly", 30, claude),
+      { ...row("seven_day_sonnet", "weekly", 70, claude), runsOutBeforeReset: true },
+    ];
+    expect(ids(foldLimitRows(rows, "claude-opus-5-5").shown)).toEqual([
+      "five_hour",
+      "seven_day",
+      "seven_day_sonnet",
+    ]);
+  });
+});
+
+describe("limitTone", () => {
+  it("flags low limits and limits projected to run out before reset", () => {
+    expect(limitTone(50)).toBeNull();
+    expect(limitTone(20)).toBe("warning");
+    expect(limitTone(10)).toBe("error");
+    expect(limitTone(30, true)).toBe("warning");
+    expect(limitTone(10, true)).toBe("error");
+  });
+});
+
+describe("groupLimitRows", () => {
+  const antigravity = ProviderDriverKind.make("antigravity");
+  const row = (
+    id: string,
+    usedPercent: number,
+    driver: ProviderDriverKind,
+    runsOutBeforeReset = false,
+  ) => ({
+    driver,
+    runsOutBeforeReset,
+    window: { id, kind: "session" as const, label: id, usedPercent },
+  });
+
+  it("groups by provider and orders both groups and windows tightest first", () => {
+    const rows = [
+      row("3p-weekly", 12, antigravity),
+      row("3p-5h", 36, antigravity),
+      row("five_hour", 42, claude),
+      row("seven_day_opus", 82, claude),
+      row("seven_day", 31, claude),
+      row("seven_day_fable", 42, claude, true),
+    ];
+    const groups = groupLimitRows(rows);
+    expect(groups.map((group) => group.driver)).toEqual([claude, antigravity]);
+    expect(groups[0]?.rows.map((entry) => entry.window.id)).toEqual([
+      "seven_day_opus",
+      "seven_day_fable",
+      "five_hour",
+      "seven_day",
+    ]);
+    expect(groups[1]?.rows.map((entry) => entry.window.id)).toEqual(["3p-5h", "3p-weekly"]);
+  });
+});
+
+describe("isWideLimitLabel", () => {
+  it("keeps short window names compact and gives shared or compound labels full width", () => {
+    expect(isWideLimitLabel("Session")).toBe(false);
+    expect(isWideLimitLabel("Weekly")).toBe(false);
+    expect(isWideLimitLabel("Opus")).toBe(false);
+    expect(isWideLimitLabel("Claude & GPT (shared) · 5-hour")).toBe(true);
+    expect(isWideLimitLabel("Cursor Models")).toBe(true);
+  });
+});
+
+describe("resolveThreadHttpQuotas", () => {
+  it("shows only the quota accounts bound to the thread's provider instance", () => {
+    const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
+    const source: UsageLimitSourceSnapshot = {
+      id: UsageLimitSourceId.make("quota"),
+      kind: "http",
+      label: "Quota server",
+      checkedAt,
+      accounts: [],
+      quotaAccounts: [
+        { id: "bound", label: "Work plan", providerInstanceId: instanceId, windows: [window] },
+        { id: "unbound", label: "Unbound", windows: [window] },
+        {
+          id: "other",
+          label: "Other plan",
+          providerInstanceId: ProviderInstanceId.make("other"),
+          windows: [window],
+        },
+      ],
+    };
+    expect(
+      resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
+    ).toEqual(["Work plan"]);
+    expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
   });
 });
