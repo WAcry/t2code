@@ -16,6 +16,7 @@ import { create } from "zustand";
 import { useAtomValue } from "@effect/atom-react";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import {
+  ArrowLeftIcon,
   ChartNoAxesColumnIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -89,12 +90,15 @@ import {
   isLayoutGhostTabShown,
   isLayoutPageContent,
   THREAD_TERMINAL_SURFACE_ID,
+  type LayoutPageContent,
   type LayoutState,
   type LayoutTab,
   canCloseLayoutTab,
 } from "./layoutModel";
 import {
   closeLayoutTabByUser,
+  closeLayoutTabOrSelectionByUser,
+  closeLayoutTabsByUser,
   closeOtherLayoutTabsByUser,
   createLayoutNewTabContent,
   openLayoutNewTab,
@@ -104,6 +108,17 @@ import { beginLayoutContentDrag, beginLayoutTabDrag } from "./layoutDrag";
 import { useLayoutPane } from "./layoutPaneContext";
 import { isScrollingWorkspacesEnabled } from "./layoutBehavior";
 import { useLayoutStore } from "./layoutStore";
+import {
+  clearPaneTabSelection,
+  handlePaneTabClick,
+  hasPaneTabSelection,
+  isLayoutTabSelected,
+  isTabToggleModifier,
+  readSelectedLayoutTabIds,
+  subscribePaneTabSelection,
+  useIsLayoutTabSelected,
+} from "./paneTabSelection";
+import { followLayoutCompanions, isLayoutSwitching, isThreadSwitch } from "./openRules";
 import {
   scrollLeftByWheel,
   scrollTabStripFromRow,
@@ -127,6 +142,11 @@ interface PaneStrip {
   /** Clips the joined tab shape outside the strip's alpha mask (index.css, [data-pane-join-layer]). */
   readonly joinLayer: HTMLDivElement;
   readonly join: HTMLSpanElement;
+  readonly joinLeftCap: HTMLElement;
+  readonly joinMiddle: HTMLElement;
+  readonly joinRightCap: HTMLElement;
+  /** Leaf elements whose footed state toggles with the bar's foot (index.css). */
+  readonly joinFootedLeaves: readonly HTMLElement[];
   /** The landed tab's foot, painted beside the strip with the bar (index.css, [data-pane-join-foot]). */
   readonly foot: HTMLElement;
   /** The strip's left in its notch, where the join layer and foot are placed. */
@@ -141,16 +161,20 @@ interface PaneStrip {
   joinedId: string | null;
   /** The slide in flight, if any. */
   slide: Animation | null;
+  /** Every piece animation started by moveJoin, canceled directly without getAnimations(). */
+  readonly slideAnimations: Animation[];
   /** The holding header's panel animation duration, for a slide begun on a press. */
   motionMs: number;
   readonly litProperties: readonly [start: string, end: string];
   lit: { host: HTMLElement; offset: number; width: number } | null;
   width: number;
+  scrollWidth: number;
   scrollLeft: number;
   restoreScroll: boolean;
   overflowing: boolean;
   canStart: boolean;
   canEnd: boolean;
+  hoveredTab: HTMLElement | null;
   readonly overflowListeners: Set<() => void>;
   scrollButtons: { start: HTMLButtonElement | null; end: HTMLButtonElement | null };
 }
@@ -174,7 +198,10 @@ function schedulePlacement(strip: HTMLElement, motionMs: number): void {
     placementFrame = null;
     const placements = [...pendingPlacements];
     pendingPlacements.clear();
-    for (const [pending, motion] of placements) stripPlacers.get(pending)?.(motion);
+    const switching = isLayoutSwitching();
+    for (const [pending, motion] of placements) {
+      stripPlacers.get(pending)?.(switching ? 0 : motion);
+    }
   });
 }
 
@@ -334,23 +361,24 @@ function joinPiece(name: string, value = ""): HTMLElement {
   return piece;
 }
 
-function joinCap(side: "l" | "r"): HTMLElement {
+function joinCap(side: "l" | "r"): { cap: HTMLElement; fill: HTMLElement } {
   const cap = joinPiece("data-jc", side);
+  const fill = joinPiece("data-jf");
   cap.append(
-    joinPiece("data-jf"),
+    fill,
     joinPiece("data-jr"),
     joinPiece("data-je"),
     joinPiece("data-jer"),
     joinPiece("data-jt"),
   );
-  return cap;
+  return { cap, fill };
 }
 
 function createPaneStrip(role?: "panel"): PaneStrip {
   const strip = document.createElement("div");
   strip.dataset.layoutTabStrip = "";
   strip.className =
-    "relative flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+    "relative flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
   // The joined tab: two caps (corner, side, ear, rim) and a middle that
   // scales, so it moves by transform alone. Held outside the strip's alpha mask
   // so its fill and rim never dissolve into the chrome at the scrolled edges.
@@ -362,16 +390,24 @@ function createPaneStrip(role?: "panel"): PaneStrip {
   join.setAttribute("aria-hidden", "true");
   join.hidden = true;
   const body = joinPiece("data-jb");
-  body.append(joinCap("l"), joinPiece("data-jm"), joinCap("r"));
+  const { cap: joinLeftCap, fill: joinLeftFill } = joinCap("l");
+  const joinMiddle = joinPiece("data-jm");
+  const { cap: joinRightCap, fill: joinRightFill } = joinCap("r");
+  body.append(joinLeftCap, joinMiddle, joinRightCap);
   join.append(body);
   joinLayer.append(join);
   const foot = document.createElement("i");
   foot.dataset.paneJoinFoot = "";
   foot.setAttribute("aria-hidden", "true");
+  const joinFootedLeaves = [foot, joinMiddle, joinLeftFill, joinRightFill];
   const entry: PaneStrip = {
     strip,
     joinLayer,
     join,
+    joinLeftCap,
+    joinMiddle,
+    joinRightCap,
+    joinFootedLeaves,
     foot,
     footOffset: null,
     atPaneEdge: false,
@@ -379,6 +415,7 @@ function createPaneStrip(role?: "panel"): PaneStrip {
     shown: null,
     joinedId: null,
     slide: null,
+    slideAnimations: [],
     motionMs: 0,
     litProperties:
       role === "panel"
@@ -386,11 +423,13 @@ function createPaneStrip(role?: "panel"): PaneStrip {
         : ["--pane-lit-start", "--pane-lit-end"],
     lit: null,
     width: 0,
+    scrollWidth: 0,
     scrollLeft: 0,
     restoreScroll: false,
     overflowing: false,
     canStart: false,
     canEnd: false,
+    hoveredTab: null,
     overflowListeners: new Set(),
     scrollButtons: { start: null, end: null },
   };
@@ -442,6 +481,16 @@ function createPaneStrip(role?: "panel"): PaneStrip {
     if (strip.scrollWidth <= strip.clientWidth) return;
     scrollFocusedTabIntoClearRange(strip, target);
   });
+  strip.addEventListener("pointerover", (event) =>
+    markHoverAtStart(entry, hoveredOutlineTab(strip, event.target)),
+  );
+  strip.addEventListener("pointerleave", () => markHoverAtStart(entry, null));
+  strip.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !hasPaneTabSelection()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearPaneTabSelection();
+  });
   setWheelScroller(strip, () => strip.scrollWidth > strip.clientWidth);
   // A tab opening, closing or changing size moves the others without a render here.
   // Not observeResize: no React state changes, and its flushSync would force the
@@ -472,10 +521,15 @@ function stripScrollLeft(entry: PaneStrip): number {
 
 /** How much of the strip is scrolled out at each end, for its edge fade. */
 function markStripOverflow(strip: HTMLElement): void {
-  const row = strip.closest("[data-pane-header]");
+  const row = strip.closest<HTMLElement>("[data-pane-header]");
   const entry = stripEntries.get(strip);
   const { scrollWidth, clientWidth } = strip;
   const scrollLeft = entry ? stripScrollLeft(entry) : strip.scrollLeft;
+  if (entry) {
+    entry.atPaneEdge = stripAtPaneEdge(strip, row);
+    entry.width = clientWidth;
+    entry.scrollWidth = scrollWidth;
+  }
   const overflow = scrollWidth > clientWidth;
   if (row && row.hasAttribute("data-tab-row-overflow") !== overflow) {
     row.toggleAttribute("data-tab-row-overflow", overflow);
@@ -488,7 +542,6 @@ function markStripOverflow(strip: HTMLElement): void {
   setPaneLitProperty(strip, "--strip-overflowing-end", canEnd ? "1" : "0");
   setPaneLitProperty(strip, "--strip-overflowing-start", canStart ? "1" : "0");
   if (!entry) return;
-  entry.width = clientWidth;
   const overflowChanged = entry.overflowing !== overflow;
   entry.overflowing = overflow;
   entry.canStart = canStart;
@@ -497,7 +550,8 @@ function markStripOverflow(strip: HTMLElement): void {
   if (overflowChanged) {
     for (const listener of entry.overflowListeners) listener();
   }
-  markJoinAtStart(entry);
+  markJoinAtStart(entry, scrollLeft);
+  if (entry.hoveredTab) markHoverAtStart(entry, entry.hoveredTab, true);
   markPaneLit(entry, scrollLeft);
 }
 
@@ -513,17 +567,16 @@ function activeTabInView(entry: PaneStrip): boolean {
  * controls before it): its side runs on down the pane's edge, and the
  * pane's corner there gives way (index.css, data-pane-join-start).
  */
-function markJoinAtStart(entry: PaneStrip): void {
+function markJoinAtStart(entry: PaneStrip, scrollLeft = stripScrollLeft(entry)): void {
   const { strip, shown } = entry;
   const row = strip.closest<HTMLElement>("[data-pane-header]");
   if (!row) return;
-  const scrollLeft = stripScrollLeft(entry);
   const atStart =
     shown !== null &&
     !(scrollLeft > 0.5 && hasFinePointer()) &&
     shown.x - scrollLeft <= PANE_JOIN_EAR_PX + 1 &&
     shown.x + shown.w - scrollLeft >= PANE_JOIN_EAR_PX + 14 &&
-    stripAtPaneEdge(strip, row);
+    entry.atPaneEdge;
   // Keep hiding the pane corner while a scrolled joined tab straddles the pane's
   // left edge, but still let its label fade into the tab fill when clipped there.
   const nextValue = !atStart ? null : shown.x - scrollLeft < PANE_JOIN_EAR_PX - 1 ? "clipped" : "";
@@ -548,6 +601,72 @@ function markPaneJoinedAtStart(pane: HTMLElement | null): void {
   }
 }
 
+/** What a strip's hovered tab last marked. The strip moves between its pane's headers. */
+const hoverStartMarks = new WeakMap<HTMLElement, readonly [name: string, element: HTMLElement][]>();
+const hoveredStrips = new Set<PaneStrip>();
+
+subscribePaneTabSelection(() => {
+  if (hoveredStrips.size === 0 || typeof requestAnimationFrame !== "function") return;
+  requestAnimationFrame(() => {
+    for (const entry of hoveredStrips) {
+      if (entry.hoveredTab) markHoverAtStart(entry, entry.hoveredTab, true);
+    }
+  });
+});
+
+function hoveredOutlineTab(strip: HTMLElement, target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null;
+  const tab =
+    target.closest<HTMLElement>(STRIP_TAB_SELECTOR) ??
+    target.closest<HTMLElement>(".group\\/tab")?.querySelector<HTMLElement>(STRIP_TAB_SELECTOR) ??
+    null;
+  return tab && strip.contains(tab) ? tab : null;
+}
+
+/**
+ * A hovered tab's outline (index.css) runs straight down the pane's edge when
+ * the tab sits on it, so the pane's corner under it takes the outline's fill.
+ * Attributes, as the joined tab's are: a `:has()` would restyle the whole pane.
+ * Uses the geometry cached by measurePaneLit/markStripOverflow so hover reads no layout.
+ */
+function markHoverAtStart(entry: PaneStrip, tab: HTMLElement | null, force = false): void {
+  if (!force && tab === entry.hoveredTab) return;
+  entry.hoveredTab = tab;
+  if (tab) hoveredStrips.add(entry);
+  else hoveredStrips.delete(entry);
+  const { strip } = entry;
+  const next: [name: string, element: HTMLElement][] = [];
+  // A scrolled strip fades its start, and the outline with it.
+  if (
+    tab &&
+    !tab.hasAttribute("data-joined") &&
+    !tab.hasAttribute("data-selected-tab") &&
+    !entry.canStart &&
+    entry.atPaneEdge
+  ) {
+    const row = strip.closest<HTMLElement>("[data-pane-header]");
+    if (
+      row &&
+      entry.footOffset !== null &&
+      Math.abs(entry.footOffset + PANE_JOIN_EAR_PX) < 1 &&
+      strip.closest('[data-pane-notch=""]:not([data-pane-notch-unfocused])') &&
+      strip.querySelector<HTMLElement>(STRIP_TAB_SELECTOR) === tab
+    ) {
+      next.push(["data-pane-hover-start", row]);
+      if (entry.lit && Math.abs(entry.lit.offset + PANE_JOIN_EAR_PX) < 1) {
+        next.push(["data-pane-hovered-start", entry.lit.host]);
+      }
+    }
+  }
+  for (const [name, element] of hoverStartMarks.get(strip) ?? []) {
+    if (!next.some((mark) => mark[1] === element)) element.removeAttribute(name);
+  }
+  for (const [name, element] of next) {
+    if (!element.hasAttribute(name)) element.setAttribute(name, "");
+  }
+  hoverStartMarks.set(strip, next);
+}
+
 /** The strip starts at its pane's edge, which clips its ear room (index.css, --pane-join-lead). */
 function stripAtPaneEdge(strip: HTMLElement, row: HTMLElement | null): boolean {
   const notch = strip.closest<HTMLElement>('[data-pane-notch=""]');
@@ -570,18 +689,19 @@ function transformScale(element: HTMLElement, box: DOMRect): number {
 }
 
 function measurePaneLit(entry: PaneStrip): void {
+  const stripBox = entry.strip.getBoundingClientRect();
+  const clientWidth = entry.strip.clientWidth;
   const notch = entry.strip.closest<HTMLElement>('[data-pane-notch=""]');
   const notchBox = notch?.getBoundingClientRect();
   const notchScale = notch && notchBox ? transformScale(notch, notchBox) : 0;
   entry.footOffset =
-    notchBox && notchScale > 0
-      ? (entry.strip.getBoundingClientRect().left - notchBox.left) / notchScale
-      : null;
+    notchBox && notchScale > 0 ? (stripBox.left - notchBox.left) / notchScale : null;
   entry.atPaneEdge = stripAtPaneEdge(
     entry.strip,
     entry.strip.closest<HTMLElement>("[data-pane-header]"),
   );
-  entry.width = entry.strip.clientWidth;
+  entry.width = clientWidth;
+  entry.scrollWidth = entry.strip.scrollWidth;
   const host = entry.strip.closest<HTMLElement>("[data-layout-pane-id]");
   if (entry.lit && entry.lit.host !== host) {
     clearPaneLit(entry);
@@ -593,8 +713,8 @@ function measurePaneLit(entry: PaneStrip): void {
   if (scale <= 0) return;
   entry.lit = {
     host,
-    offset: (entry.strip.getBoundingClientRect().left - hostBox.left) / scale,
-    width: entry.strip.clientWidth,
+    offset: (stripBox.left - hostBox.left) / scale,
+    width: clientWidth,
   };
 }
 
@@ -624,7 +744,13 @@ function markJoinFoot(
   if (entry.footNotch && entry.footNotch !== (footed ? notch : null)) {
     entry.footNotch.removeAttribute("data-pane-join-footed");
   }
+  const wasFooted = entry.footNotch !== null;
   entry.footNotch = footed ? notch : null;
+  if (wasFooted !== footed) {
+    for (const leaf of entry.joinFootedLeaves) {
+      leaf.toggleAttribute("data-pane-join-footed", footed);
+    }
+  }
   if (!footed) return;
   // Not inherited (index.css): the notch's cut and the foot each take their own.
   for (const element of [notch, entry.foot]) {
@@ -635,8 +761,9 @@ function markJoinFoot(
 }
 
 function markPaneLit(entry: PaneStrip, scrollLeft: number): void {
-  const { strip, lit, shown, footOffset } = entry;
-  const overflowEnd = strip.scrollWidth - strip.clientWidth - scrollLeft;
+  const { lit, shown, footOffset } = entry;
+  const maxScroll = Math.max(0, entry.scrollWidth - entry.width);
+  const overflowEnd = maxScroll - scrollLeft;
   const canStart = scrollLeft > 0.5;
   const canEnd = overflowEnd > 0.5;
   const lead = canStart && entry.atPaneEdge ? PANE_JOIN_EAR_PX : 0;
@@ -651,7 +778,6 @@ function markPaneLit(entry: PaneStrip, scrollLeft: number): void {
   }
   setPaneLitProperty(entry.joinLayer, "--pane-join-layer-lead", `${lead}px`);
   setPaneLitProperty(entry.joinLayer, "--pane-join-layer-tail", `${entry.width - visibleEnd}px`);
-  const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
   setPaneLitProperty(entry.join, "--pane-join-max-scroll", `${maxScroll}px`);
   setPaneLitProperty(entry.join, "--pane-join-lead-x", `${lead}px`);
   setPaneLitProperty(entry.join, "--pane-join-scroll", `${scrollLeft + lead}px`);
@@ -791,6 +917,7 @@ function markJoinedLabel(entry: PaneStrip): void {
     const joined = entry.joinedId !== null && stripTabId(tab) === entry.joinedId;
     if (tab.hasAttribute("data-joined") !== joined) tab.toggleAttribute("data-joined", joined);
   }
+  if (entry.hoveredTab) markHoverAtStart(entry, entry.hoveredTab, true);
 }
 
 function stripBoxOf(strip: HTMLElement, tab: HTMLElement): { x: number; w: number } | null {
@@ -818,7 +945,26 @@ function moveJoin(
   const was = entry.shown;
   // Already heading there (a slide begun on the press): let it land.
   if (entry.slide && was?.tabId === to.tabId && was.x === to.x && was.w === to.w) return;
+  // Read all layout geometry before mutating styles or attributes so moving the
+  // shape never forces a synchronous layout.
   measurePaneLit(entry);
+  const scrollLeft = stripScrollLeft(entry);
+  // Under black chrome and on phones the notch draws the tab and no shape shows.
+  const canSlide = was !== null && motionMs > 0 && !join.hidden && join.getClientRects().length > 0;
+  // From where the shape is drawn now, mid-slide included.
+  const capBox = canSlide && entry.slide ? entry.joinLeftCap.getBoundingClientRect() : undefined;
+  const stripBox = capBox ? entry.strip.getBoundingClientRect() : undefined;
+  const fromX =
+    capBox && stripBox
+      ? Math.round(capBox.left - stripBox.left + scrollLeft + PANE_JOIN_EAR_PX)
+      : (was?.x ?? to.x);
+
+  const cancelSlide = () => {
+    for (const animation of entry.slideAnimations) animation.cancel();
+    entry.slideAnimations.length = 0;
+    entry.slide = null;
+  };
+
   entry.shown = to;
   join.hidden = false;
   const middle = (width: number) =>
@@ -826,45 +972,35 @@ function moveJoin(
   join.style.setProperty("--jx", `${to.x}px`);
   join.style.setProperty("--jw", `${to.w}px`);
   join.style.setProperty("--jm", String(middle(to.w)));
-  markJoinAtStart(entry);
-  markPaneLit(entry, entry.strip.scrollLeft);
+  markJoinAtStart(entry, scrollLeft);
   const land = () => {
+    const landedScroll = stripScrollLeft(entry);
+    entry.slideAnimations.length = 0;
     entry.slide = null;
     entry.joinedId = to.tabId;
     markJoinedLabel(entry);
-    markStripOverflow(entry.strip);
+    markJoinAtStart(entry, landedScroll);
+    markPaneLit(entry, landedScroll);
   };
-  // Under black chrome and on phones the notch draws the tab and no shape shows.
-  if (!was || motionMs <= 0 || join.getClientRects().length === 0) {
-    entry.slide?.cancel();
+  if (!canSlide) {
+    cancelSlide();
     land();
     return;
   }
-  // From where the shape is drawn now, mid-slide included.
-  const capBox = join.querySelector('[data-jc="l"]')?.getBoundingClientRect();
-  const stripBox = entry.strip.getBoundingClientRect();
-  const fromX =
-    entry.slide && capBox
-      ? Math.round(capBox.left - stripBox.left + entry.strip.scrollLeft + PANE_JOIN_EAR_PX)
-      : was.x;
   const from = { x: fromX, w: was.w };
-  entry.slide?.cancel();
+  cancelSlide();
   const timing = { duration: motionMs, easing: PANE_JOIN_EASING };
   const r = PANE_JOIN_RADIUS_PX;
   const e = PANE_JOIN_EAR_PX;
-  const piece = (selector: string) => join.querySelector<HTMLElement>(selector);
-  for (const animation of join.firstElementChild?.getAnimations({ subtree: true }) ?? []) {
-    animation.cancel();
-  }
-  piece('[data-jc="l"]')?.animate(
+  const leftSlide = entry.joinLeftCap.animate?.(
     [{ translate: `${from.x - e}px 0` }, { translate: `${to.x - e}px 0` }],
     timing,
   );
-  piece('[data-jc="r"]')?.animate(
+  const rightSlide = entry.joinRightCap.animate?.(
     [{ translate: `${from.x + from.w - r - 1}px 0` }, { translate: `${to.x + to.w - r - 1}px 0` }],
     timing,
   );
-  const slide = piece("[data-jm]")?.animate(
+  const slide = entry.joinMiddle.animate?.(
     [
       { translate: `${from.x + r}px 0`, scale: `${middle(from.w)} 1` },
       { translate: `${to.x + r}px 0`, scale: `${middle(to.w)} 1` },
@@ -872,11 +1008,16 @@ function moveJoin(
     timing,
   );
   if (!slide) {
+    leftSlide?.cancel();
+    rightSlide?.cancel();
     land();
     return;
   }
+  if (leftSlide) entry.slideAnimations.push(leftSlide);
+  if (rightSlide) entry.slideAnimations.push(rightSlide);
+  entry.slideAnimations.push(slide);
   entry.slide = slide;
-  markPaneLit(entry, entry.strip.scrollLeft);
+  markPaneLit(entry, scrollLeft);
   void slide.finished.then(
     () => {
       if (entry.slide === slide) land();
@@ -920,6 +1061,9 @@ function slideOnPress(entry: PaneStrip, event: PointerEvent): void {
   if (!tab || !entry.strip.contains(tab)) return;
   const tabId = stripTabId(tab);
   if (tabId === null || tabId === entry.shown?.tabId) return;
+  const { layout } = useLayoutStore.getState();
+  const pressed = findLayoutTab(layout, (candidate) => candidate.id === tabId);
+  if (isThreadSwitch(layout, pressed?.pane.id, pressed?.tab.content)) return;
   const box = stripBoxOf(entry.strip, tab);
   if (!box) return;
   moveJoin(entry, { tabId, ...box }, entry.motionMs);
@@ -949,19 +1093,27 @@ function scrollStripFromGap(event: WheelEvent, strip: HTMLElement): void {
 
 /** Reveal the active tab in a strip wider than its pane, keeping the joined tab's ears inside. */
 function revealPaneTab(strip: HTMLElement, tabId: string | null): number | null {
-  const tab = findStripTab(strip, tabId);
+  const tab =
+    findStripTab(strip, tabId) ?? strip.querySelector<HTMLElement>("[data-active-tab='true']");
   if (!tab) return null;
   const bounds = strip.getBoundingClientRect();
   const rect = tab.getBoundingClientRect();
   // Room for the joined tab's ears inside the strip's clip, and at the end for
   // its rim's tail, which the next control on the bar overlaps. At the pane's
   // edge the pane clips the strip's ear room and the fade starts past it.
-  const clipped = stripAtPaneEdge(strip, strip.closest("[data-pane-header]"))
+  const entry = stripEntries.get(strip);
+  const clipped = (
+    entry ? entry.atPaneEdge : stripAtPaneEdge(strip, strip.closest("[data-pane-header]"))
+  )
     ? PANE_JOIN_EAR_PX
     : 0;
   const chevron = hasFinePointer() ? PANE_STRIP_CHEVRON_PX : 0;
-  const start = bounds.left + clipped + PANE_JOIN_EAR_PX + PANE_STRIP_FADE_PX + chevron;
-  const end = bounds.right - PANE_JOIN_EAR_PX - PANE_JOIN_TAIL_PX - PANE_STRIP_FADE_PX - chevron;
+  let start = bounds.left + clipped + PANE_JOIN_EAR_PX + PANE_STRIP_FADE_PX + chevron;
+  let end = bounds.right - PANE_JOIN_EAR_PX - PANE_JOIN_TAIL_PX - PANE_STRIP_FADE_PX - chevron;
+  if (start > end) {
+    start = bounds.left;
+    end = bounds.right;
+  }
   // A file tab's trailing breadcrumb names the file; reveal it before its thread label.
   if (rect.width > end - start && tab.dataset.layoutTabReveal === "end") return rect.right - end;
   if (rect.left < start) return rect.left - start;
@@ -1083,6 +1235,7 @@ export function LayoutPaneTabStrip({
     const inset = new ResizeObserver(() => {
       measurePaneLit(entry);
       markJoinAtStart(entry);
+      if (entry.hoveredTab) markHoverAtStart(entry, entry.hoveredTab, true);
       markPaneLit(entry, stripScrollLeft(entry));
     });
     if (row) inset.observe(row);
@@ -1092,6 +1245,7 @@ export function LayoutPaneTabStrip({
       inset.disconnect();
       row?.removeEventListener("wheel", wheel);
       row?.removeAttribute("data-tab-row-overflow");
+      if (entry.hoveredTab) markHoverAtStart(entry, null);
       if (row?.hasAttribute("data-pane-join-start")) {
         row.removeAttribute("data-pane-join-start");
         markPaneJoinedAtStart(pane);
@@ -1149,6 +1303,14 @@ function usePaneJoinMotionMs(): number {
   return reducedMotion ? 0 : durationMs;
 }
 
+/** All tabs of the pane this header sits in, in one stable list so switching tabs keeps siblings mounted. */
+export function useLayoutPaneTabs(): readonly LayoutTab[] {
+  const { paneId } = useLayoutPane();
+  return useLayoutStore((state) =>
+    paneId === null ? EMPTY_TABS : (findLayoutPane(state.layout, paneId)?.pane.tabs ?? EMPTY_TABS),
+  );
+}
+
 /**
  * The other tabs of the pane this chat renders in, split around the active
  * one so the notch lists them in order (pen R49C1s: active tab, then the
@@ -1192,6 +1354,7 @@ export type LayoutTabMenuId =
   | "layout:fill"
   | "layout:copy-link"
   | "layout:close-tab"
+  | "layout:close-selected-tabs"
   | "layout:close-other-tabs";
 
 /** Layout actions for a tab's context menu (pen lLm7Y 3). */
@@ -1256,7 +1419,17 @@ export function buildLayoutTabMenuItems(
       separatorBefore: true,
     });
   }
-  if (canCloseLayoutTab(layout, tabId)) {
+  const selectedInPane =
+    isLayoutTabSelected(tabId) && readSelectedLayoutTabIds(location.pane.id).length >= 2;
+  if (selectedInPane) {
+    items.push({
+      id: "layout:close-selected-tabs",
+      label: m(msg("Close selected tabs")),
+      icon: "x",
+      ...keys("tab.close"),
+      separatorBefore: !items.some((item) => item.id === "layout:copy-link"),
+    });
+  } else if (canCloseLayoutTab(layout, tabId)) {
     items.push({
       id: "layout:close-tab",
       label: m(msg("Close")),
@@ -1330,6 +1503,9 @@ export function runLayoutTabMenuAction(action: LayoutTabMenuId, tabId: string): 
     }
     case "layout:close-tab":
       closeLayoutTabByUser(tabId);
+      return;
+    case "layout:close-selected-tabs":
+      closeLayoutTabsByUser(readSelectedLayoutTabIds(location.pane.id));
       return;
     case "layout:close-other-tabs":
       closeOtherLayoutTabsByUser(tabId);
@@ -1513,7 +1689,7 @@ export function LayoutTabCloseButton({ tabId, title }: { tabId: string; title: s
             aria-label={gt("Close {title}", { title })}
             className="absolute start-2.25 top-1/2 -translate-y-1/2"
             data-tab-close=""
-            onClick={() => closeLayoutTabByUser(tabId)}
+            onClick={() => closeLayoutTabOrSelectionByUser(tabId)}
           />
         }
       >
@@ -1563,14 +1739,40 @@ export function LayoutNewTabButton({ tabId }: { tabId: string | null }) {
 }
 
 /**
- * A pane tab that is not the pane's active one (pen W6VyO): the same 28px
- * notch tab with its label in the muted tier. Click shows it, middle click
- * or its close button closes it, right click opens the tab's own menu without
- * showing it, dragging moves or splits it.
+ * The way back from a child thread to its parent, ahead of the child tabs: a
+ * muted arrow and the parent's title, so it reads as navigation, not a tab.
  */
-export const LayoutPaneTab = memo(function LayoutPaneTab({ tab }: { tab: LayoutTab }) {
+export function ParentThreadLinkLabel({ title }: { title: string }) {
+  return (
+    <>
+      <ArrowLeftIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className={PANE_INACTIVE_TAB_TITLE_CLASS} dir={textDirection(title)}>
+        {title}
+      </span>
+    </>
+  );
+}
+
+/**
+ * An inactive pane tab (pen W6VyO): click shows it, middle click or its close
+ * button closes it, right click opens its menu, dragging moves or splits it.
+ * As the active thread's parent (`parentLink`) it draws as a back link and keeps every handler.
+ */
+export const LayoutPaneTab = memo(function LayoutPaneTab({
+  tab,
+  parentLink = false,
+}: {
+  tab: LayoutTab;
+  parentLink?: boolean;
+}) {
   if (tab.content.kind === "chat" && tab.content.target.kind === "server") {
-    return <ThreadLayoutPaneTab tab={tab} threadRef={tab.content.target.threadRef} />;
+    return (
+      <ThreadLayoutPaneTab
+        tab={tab}
+        threadRef={tab.content.target.threadRef}
+        parentLink={parentLink}
+      />
+    );
   }
   return <PlainLayoutPaneTab tab={tab} />;
 });
@@ -1580,6 +1782,7 @@ function PlainLayoutPaneTab({ tab }: { tab: LayoutTab }) {
   return (
     <LayoutPaneTabButton
       tab={tab}
+      parentLink={false}
       onOpenMenu={(position, source) =>
         void showLayoutTabMenu(tab.id, position, keybindings, undefined, source)
       }
@@ -1587,7 +1790,15 @@ function PlainLayoutPaneTab({ tab }: { tab: LayoutTab }) {
   );
 }
 
-function ThreadLayoutPaneTab({ tab, threadRef }: { tab: LayoutTab; threadRef: ScopedThreadRef }) {
+function ThreadLayoutPaneTab({
+  tab,
+  threadRef,
+  parentLink,
+}: {
+  tab: LayoutTab;
+  threadRef: ScopedThreadRef;
+  parentLink: boolean;
+}) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const canShareWithGuest = useAtomValue(canShareWithGuestAtom(threadRef.environmentId));
   const thread = useQuietThreadShell(threadRef);
@@ -1605,19 +1816,24 @@ function ThreadLayoutPaneTab({ tab, threadRef }: { tab: LayoutTab; threadRef: Sc
       if (isLayoutTabMenuId(id)) runLayoutTabMenuAction(id, tab.id);
     },
   });
-  return <LayoutPaneTabButton tab={tab} onOpenMenu={openMenu} />;
+  return <LayoutPaneTabButton tab={tab} parentLink={parentLink} onOpenMenu={openMenu} />;
 }
 
 function LayoutPaneTabButton({
   tab,
+  parentLink,
   onOpenMenu,
 }: {
   tab: LayoutTab;
+  parentLink: boolean;
   onOpenMenu: (position: { x: number; y: number }, source?: ContextMenuSource) => void;
 }) {
+  const gt = useGT();
+  const { paneId } = useLayoutPane();
+  const selected = useIsLayoutTabSelected(paneId, tab.id);
   const label = useLayoutTabLabel(tab);
   const focusTab = () => {
-    useLayoutStore.getState().focusTab(tab.id);
+    followLayoutCompanions(() => useLayoutStore.getState().focusTab(tab.id));
     // Choosing a side chat's tab puts the keyboard in its message box.
     const { content } = tab;
     if (content.kind === "surface" && content.surfaceId.startsWith("thread:")) {
@@ -1649,8 +1865,20 @@ function LayoutPaneTabButton({
               variant="tab"
               type="button"
               data-layout-pane-tab={tab.id}
-              onClick={focusTab}
-              onDoubleClick={() => useLayoutStore.getState().keepTab(tab.id)}
+              aria-label={
+                parentLink ? gt("Open parent thread: {title}", { title: label.title }) : undefined
+              }
+              data-selected-tab={selected ? "" : undefined}
+              aria-pressed={selected}
+              onClick={(event) => {
+                if (handlePaneTabClick(event, tab.id)) return;
+                focusTab();
+              }}
+              onDoubleClick={(event) => {
+                if (!event.shiftKey && !isTabToggleModifier(event)) {
+                  useLayoutStore.getState().keepTab(tab.id);
+                }
+              }}
               onAuxClick={(event) => closeLayoutTabOnMiddleClick(event, tab.id)}
               onPointerDown={(event) => beginLayoutTabDrag(event, tab.id)}
               onMouseDown={(event) => {
@@ -1661,24 +1889,56 @@ function LayoutPaneTabButton({
             />
           }
         >
-          <span className={LAYOUT_TAB_ICON_CLASS}>{label.icon}</span>
-          <span
-            className={cn(
-              PANE_INACTIVE_TAB_TITLE_CLASS,
-              isLayoutGhostTab(tab) && PANE_GHOST_TAB_TITLE_CLASS,
-            )}
-            dir={textDirection(label.title)}
-          >
-            {label.title}
-          </span>
+          {parentLink ? (
+            <ParentThreadLinkLabel title={label.title} />
+          ) : (
+            <>
+              <span className={LAYOUT_TAB_ICON_CLASS}>{label.icon}</span>
+              <span
+                className={cn(
+                  PANE_INACTIVE_TAB_TITLE_CLASS,
+                  isLayoutGhostTab(tab) && PANE_GHOST_TAB_TITLE_CLASS,
+                )}
+                dir={textDirection(label.title)}
+              >
+                {label.title}
+              </span>
+            </>
+          )}
         </TooltipTrigger>
         <TooltipPopup side="bottom" className="whitespace-pre-line">
-          {label.tooltip}
+          {parentLink ? `${label.title}\n${gt("Parent thread")}` : label.tooltip}
         </TooltipPopup>
       </Tooltip>
-      <LayoutTabCloseButton tabId={tab.id} title={label.title} />
+      {/* A back link has no close button; middle click and its menu still close the tab. */}
+      {parentLink ? null : <LayoutTabCloseButton tabId={tab.id} title={label.title} />}
     </span>
   );
+}
+
+/** A page tab's name and glyph, shared by its tab and its page's own notch. */
+export function layoutPageTabLabel(kind: LayoutPageContent["kind"], gt: ReturnType<typeof useGT>) {
+  const title =
+    kind === "settings"
+      ? gt("Settings")
+      : kind === "usage"
+        ? gt("Usage")
+        : kind === "issues"
+          ? gt("Issues", { $context: "sidebar link to the list of issues" })
+          : kind === "workflows"
+            ? gt("Workflows")
+            : gt("Pull requests");
+  const Icon =
+    kind === "settings"
+      ? SettingsIcon
+      : kind === "usage"
+        ? ChartNoAxesColumnIcon
+        : kind === "issues"
+          ? IssueGlyph.issue
+          : kind === "workflows"
+            ? WorkflowIcon
+            : PullRequestGlyph.pullRequest;
+  return { title, Icon };
 }
 
 export function useLayoutTabLabel(tab: LayoutTab): {
@@ -1755,26 +2015,7 @@ export function useLayoutTabLabel(tab: LayoutTab): {
   })();
   const project = useProject(projectRef);
   if (isLayoutPageContent(tab.content)) {
-    const title =
-      tab.content.kind === "settings"
-        ? gt("Settings")
-        : tab.content.kind === "usage"
-          ? gt("Usage")
-          : tab.content.kind === "issues"
-            ? gt("Issues", { $context: "sidebar link to the list of issues" })
-            : tab.content.kind === "workflows"
-              ? gt("Workflows")
-              : gt("Pull requests");
-    const Icon =
-      tab.content.kind === "settings"
-        ? SettingsIcon
-        : tab.content.kind === "usage"
-          ? ChartNoAxesColumnIcon
-          : tab.content.kind === "issues"
-            ? IssueGlyph.issue
-            : tab.content.kind === "workflows"
-              ? WorkflowIcon
-              : PullRequestGlyph.pullRequest;
+    const { title, Icon } = layoutPageTabLabel(tab.content.kind, gt);
     return {
       icon: <Icon aria-hidden className="size-3.5 shrink-0" />,
       title,
@@ -1856,15 +2097,19 @@ export function useLayoutTabLabel(tab: LayoutTab): {
     };
   }
   const title = thread?.title ?? gt("New thread");
+  const lineageIcon = <GitForkIcon aria-hidden className="size-3.5 shrink-0" />;
   if (tab.ghostOf) {
     return {
-      icon: <GitForkIcon aria-hidden className="size-3.5 shrink-0" />,
+      icon: lineageIcon,
       title,
       tooltip: ghostTabTooltip(title, ghostParent?.title, messages),
     };
   }
+  // A subagent opened any other way (a thread mention, a kept tab) keeps the same icon.
   const icon =
-    draftId !== null ? (
+    thread?.lineage.relationshipToParent === "subagent" ? (
+      lineageIcon
+    ) : draftId !== null ? (
       <SquarePenIcon aria-hidden className="size-3.5 shrink-0" />
     ) : project ? (
       <ProjectFavicon project={project} className="size-3.5 shrink-0" />

@@ -134,6 +134,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   for (const required of [
     executable,
     path.join(contentDir, "client/index.html"),
+    path.join(contentDir, "client/.vite/manifest.json"),
     ...(platform === "linux" ? [bundledLibatomic, `${bundledLibatomic}.LICENSE`] : []),
   ]) {
     if (!(yield* fs.exists(required))) {
@@ -216,7 +217,7 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
           ...(receiver
             ? {
                 T3CODE_TELEMETRY_ENABLED: "true",
-                T3CODE_POSTHOG_HOST: receiver.url,
+                T3CODE_TELEMETRY_HOST: receiver.url,
                 T3CODE_TELEMETRY_FLUSH_BATCH_SIZE: "1",
                 T3CODE_OTEL_SDK_DISABLED: "false",
                 OTEL_SDK_DISABLED: "false",

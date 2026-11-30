@@ -1,6 +1,6 @@
-# t2code 同步与发布
+# T3 Code 私人构建的同步与发布
 
-**t2code 是基于 T3 Code 的独立、非官方分栏版。** 每次发布固定一个已发布的上游 nightly、一个已审阅的分栏 PR 提交和一组编号补丁。公开 `main` 保留发布历史。发布提交的第一父提交指向之前的 `main`，第二父提交指向这次实际构建的补丁栈。 [发布清单](.github/fork-nightly.json) · [上游发布](https://github.com/pingdotgg/t3code/releases) · [分栏 PR](https://github.com/pingdotgg/t3code/pull/28845)
+此私人 fork 提供带分栏的 T3 Code 构建。每次发布固定一个已发布的上游 nightly、一个已审阅的分栏 PR 提交和一组编号补丁。同步上游主分支时，清单也记录所采用的主分支提交。公开 `main` 保留发布历史。发布提交的第一父提交指向之前的 `main`，第二父提交指向这次实际构建的补丁栈。 [发布清单](.github/fork-nightly.json) · [上游发布](https://github.com/pingdotgg/t3code/releases) · [分栏 PR](https://github.com/pingdotgg/t3code/pull/28845)
 
 - [同步上游、构建候选和发布](fork/SYNC.md)
 - [新增、修改和退役补丁](fork/PATCHING.md)
@@ -8,7 +8,7 @@
 
 ## 桌面安装包
 
-安装包显示 t2code 名称，沿用上游 nightly 的桌面应用 ID、版本号、配置和数据目录。桌面自动更新已关闭，通过本仓库下载新版。桌面包支持 Windows、Linux 和 macOS 的 x64/arm64。发布同时提供独立服务端、`SHA256SUMS` 和源码归档。 [下载 Release](https://github.com/WAcry/t2code/releases)
+安装包使用上游 T3 Code (Nightly) 的名称和图标，沿用桌面应用 ID、版本号、配置和数据目录。桌面自动更新已关闭，通过本仓库下载新版。桌面包支持 Windows、Linux 和 macOS 的 x64/arm64。发布同时提供独立服务端、`SHA256SUMS` 和源码归档。 [下载 Release](https://github.com/WAcry/t2code/releases)
 
 ## 在远端运行服务端
 
@@ -20,8 +20,8 @@
 
 ## 遥测补丁
 
-t2code 强制关闭项目自身的遥测，包括统计、代理反馈、T3 Connect 客户端追踪、OTLP 导出与移动端崩溃和启动上报。本地诊断日志仍可用。模型请求、授权和远端连接按各自的协议运行。独立运行的模型提供商 CLI、官方客户端和官方托管服务有各自的遥测规则。 [保留行为和验证](fork/patches/0004-telemetry.md)
+此 fork 强制关闭项目自身的遥测，包括统计、代理反馈、T3 Connect 客户端追踪、OTLP 导出与移动端崩溃和启动上报。本地诊断日志仍可用。模型请求、授权和远端连接按各自的协议运行。独立运行的模型提供商 CLI、官方客户端和官方托管服务有各自的遥测规则。 [保留行为和验证](fork/patches/0004-telemetry.md)
 
 ## 对话上下文补丁
 
-维护目标是在切换 harness 和引用其他 thread 时尽量传递原文。t2code 接受更多缓存未命中、更高的输入 token 消耗和更大的工具响应，以减少这些路径的信息丢失。 [交接与读取预算](fork/patches/0002-context.md)
+维护目标是在切换 harness 和引用其他 thread 时尽量传递原文。此 fork 接受更多缓存未命中、更高的输入 token 消耗和更大的工具响应，以减少这些路径的信息丢失。 [交接与读取预算](fork/patches/0002-context.md)

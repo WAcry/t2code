@@ -7,16 +7,20 @@ import { cn } from "../../lib/utils";
 import {
   getCustomThemes,
   installCustomTheme,
+  isReservedThemeId,
   removeCustomTheme,
   renameTheme,
+  themeIdFromName,
   updateCustomTheme,
   type ThemeDefinition,
 } from "../../themePalette";
 import {
   humanizeThemeName,
+  numberedThemeName,
   pairVsCodeThemes,
   parseThemeImport,
   resolveThemeLabelCollisions,
+  truncateThemeName,
 } from "../../vscodeThemeImport";
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -198,15 +202,19 @@ const isInstalledTheme = (theme: ThemeDefinition) => isThemeIdTaken(theme.id);
 
 function versionedCopy(theme: ThemeDefinition, preferredName?: string | null): ThemeDefinition {
   // renameTheme leaves the collection behind: updating a collection replaces every theme in it.
-  if (preferredName && preferredName.toLowerCase() !== theme.label.toLowerCase()) {
-    const candidate = renameTheme(theme, preferredName.slice(0, 48));
-    if (!isThemeIdTaken(candidate.id)) return candidate;
+  if (preferredName) {
+    const name = truncateThemeName(preferredName).trimEnd();
+    if (
+      name &&
+      name.toLowerCase() !== theme.label.toLowerCase() &&
+      !isReservedThemeId(themeIdFromName(name))
+    ) {
+      const candidate = renameTheme(theme, name);
+      if (!isThemeIdTaken(candidate.id)) return candidate;
+    }
   }
   for (let copy = 1; copy < 100; copy += 1) {
-    const candidate = renameTheme(
-      theme,
-      `${theme.label.slice(0, 48 - ` (${copy})`.length)} (${copy})`,
-    );
+    const candidate = renameTheme(theme, numberedThemeName(theme.label, ` (${copy})`));
     if (!isThemeIdTaken(candidate.id)) return candidate;
   }
   throw new Error(m(msg('Too many copies of "{label}".', { label: theme.label })));
@@ -356,6 +364,7 @@ function ThemeImportBody({
   const [isReading, setIsReading] = useState(false);
   const [isDropTarget, setIsDropTarget] = useState(false);
   const [conflicts, setConflicts] = useState<ReadonlyArray<ThemeDefinition> | null>(null);
+  const [conflictFileName, setConflictFileName] = useState<string | null>(null);
   // A new file selection supersedes a pending import even if the selection is rejected.
   const importRequestRef = useRef(0);
   const isCurrentRequest = (requestId: number) =>
@@ -441,7 +450,7 @@ function ThemeImportBody({
     }
     let jsonError: string | null = null;
     if (json.trim()) {
-      const oversized = describeOversizedThemeFile(json.length);
+      const oversized = describeOversizedThemeFile(new TextEncoder().encode(json).byteLength);
       if (oversized) jsonError = oversized;
       else {
         try {
@@ -463,10 +472,9 @@ function ThemeImportBody({
     if (!conflicts) return;
     const resolved: ThemeDefinition[] = [];
     const failures: string[] = [];
-    const fileName = staged.length === 1 ? staged[0]!.fileName : null;
     const preferredName =
-      conflicts.length === 1 && fileName
-        ? humanizeThemeName(fileName.replace(/\.[^.]+$/, ""))
+      conflicts.length === 1 && conflictFileName
+        ? humanizeThemeName(conflictFileName.replace(/\.[^.]+$/, ""))
         : null;
     for (const theme of conflicts) {
       try {
@@ -492,6 +500,11 @@ function ThemeImportBody({
     setConflicts(null);
     if (failures.length > 0) setError([error, ...failures].filter(Boolean).join("; "));
     else if (!error) onClose();
+  };
+
+  const handleJsonChange = (nextJson: string) => {
+    setJson(nextJson);
+    setError(null);
   };
 
   const handleSubmit = () => {
@@ -541,8 +554,14 @@ function ThemeImportBody({
     }
     if (installed.length > 0) onImportedMany(installed, { updated: false });
     setError(failures.length > 0 ? failures.join("; ") : null);
-    if (conflicting.length > 0) setConflicts(conflicting);
-    else if (installed.length > 0 && failures.length === 0) onClose();
+    if (conflicting.length > 0) {
+      setConflictFileName(
+        conflicting.length === 1 && pending.themes.length === 1 ? jsonSource : null,
+      );
+      setConflicts(conflicting);
+    } else if (installed.length > 0 && failures.length === 0) {
+      onClose();
+    }
   };
 
   const dropHandlers = {
@@ -655,7 +674,7 @@ function ThemeImportBody({
               <label className="text-meta text-muted-foreground" htmlFor="theme-json-editor">
                 <T>Theme JSON</T>
               </label>
-              <ThemeJsonEditor id="theme-json-editor" onChange={setJson} value={json} />
+              <ThemeJsonEditor id="theme-json-editor" onChange={handleJsonChange} value={json} />
             </div>
           </>
         )}

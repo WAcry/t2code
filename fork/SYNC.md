@@ -4,7 +4,7 @@
 
 ## 先看变更
 
-在 fork 的工作区运行。可用 `git fetch --no-tags upstream main` 更新上游主分支引用。候选基线以已发布且有资产的 nightly 为准。同步工具默认沿用上次审阅的 PR 提交。
+在 fork 的工作区运行。发布版本号以已发布且有资产的 nightly 为准。源码默认以该 nightly 为基线。同步工具默认沿用上次审阅的 PR 提交。
 
 ```powershell
 git fetch --no-tags origin main
@@ -13,7 +13,9 @@ gh pr view 28845 --repo pingdotgg/t3code --json headRefOid,baseRefName,url
 node fork/tools/t2code.mjs report
 ```
 
-报告分开列出 nightly 和 PR 两侧的变化，并标出各补丁相关的代码。要采用新的 PR 提交，先检查相对于旧固定提交的改动，再给 `report` 和 `sync` 传入 `--pr <已审阅的完整 SHA>`。可用 `--upstream-tag <已发布的 nightly 标签>` 检查更早、仍兼容的基线。
+报告列出 nightly、上游源码基线和 PR 的变化，并标出各补丁相关的代码。要采用新的 PR 提交，先检查相对于旧固定提交的改动，再给 `report` 和 `sync` 传入 `--pr <已审阅的完整 SHA>`。可用 `--upstream-tag <已发布的 nightly 标签>` 选择对应的发布版本。
+
+要同时纳入上游 `main` 的更新，运行 `git fetch upstream main`，审阅 `FETCH_HEAD` 的完整 SHA，再给 `report` 和 `sync` 传入 `--upstream-main <SHA>`。目标 `main` 必须包含所选的已发布 nightly。生成候选时，发布清单记录这两者各自的提交。
 
 ## 同步和处理冲突
 
@@ -21,9 +23,9 @@ node fork/tools/t2code.mjs report
 node fork/tools/t2code.mjs sync
 ```
 
-工具先生成上游集成提交，再在同级的独立 worktree 重放补丁。nightly 保持不变且 PR 向前追加时，沿用上一轮的合并决议，在它上面合入 PR 的增量。更换 nightly 时，先验证新的源码组合，冲突报告会列出受影响路径。
+工具先生成上游集成提交，再在同级的独立 worktree 重放补丁。上游基线保持不变且 PR 向前追加时，沿用上一轮的合并决议，在它上面合入 PR 的增量。更换上游基线时，先验证新的源码组合，冲突报告会列出受影响路径。
 
-- 若 nightly 和 PR 的合并存在冲突，可用独立的集成 worktree 以目标 nightly 开分支，再执行 `git merge --no-ff <已审阅的 PR 提交>`。确认解决方案后，把合并提交作为 `--integration <ref>` 传给同一条同步命令。它的两个父提交依次是目标 nightly 和已审阅的 PR。
+- 若上游基线和 PR 的合并存在冲突，可用独立的集成 worktree 以目标 nightly 或指定的上游 `main` 开分支，再执行 `git merge --no-ff <已审阅的 PR 提交>`。确认解决方案后，把合并提交作为 `--integration <ref>` 传给同一条同步命令。它的两个父提交依次是所选上游基线和已审阅的 PR。
 - 若补丁重放发生冲突，工具会保留独立 worktree。按当前补丁文档解决后，`git add` 并运行 `git -c rerere.enabled=true -c rerere.autoupdate=false rebase --continue`，记录本次冲突的解法。上游实现已完全满足补丁的验收行为时，可用 `git rebase --skip` 退役该补丁。放弃本轮用 `git rebase --abort`。
 - 用 `git range-diff <旧集成提交>..<旧栈尖> <新集成提交>..<新栈尖>` 查看每个补丁落到新基线后的变化，并按文档验证行为。分栏功能进入已发布 nightly 后，先确认功能和 PR 祖先关系，再调整分栏 pin 和发布标签规则。
 
