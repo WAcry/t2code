@@ -7,7 +7,6 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
-  antigravityWindowLimitsModel,
   collectLimitAccounts,
   collectLimitPools,
   collectProviderUsageLimits,
@@ -48,6 +47,26 @@ export function resolveThreadDetailsLimits(
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
+export function resolveThreadHttpQuotas(
+  providerInstanceId: ProviderInstanceId | null,
+  sources: UsageLimitSourceSnapshots,
+) {
+  if (providerInstanceId === null) return [];
+  return sources.flatMap((source) =>
+    source.kind === "http"
+      ? (source.quotaAccounts ?? []).flatMap((account) =>
+          account.providerInstanceId === providerInstanceId
+            ? account.windows.map((window) => ({
+                key: JSON.stringify([source.id, account.id, window.id]),
+                accountLabel: account.label,
+                window,
+              }))
+            : [],
+        )
+      : [],
+  );
+}
+
 export function nextPoolReset(window: LimitPoolWindow, now: number) {
   const pooled = window.members.length > 1;
   return (
@@ -65,19 +84,7 @@ function hubPool(
   const routes = hubRoutes(sources, driver, model);
   const routed = sources.map((source) => ({
     ...source,
-    accounts: source.accounts.filter(routes).map((account) =>
-      account.driver === "antigravity"
-        ? {
-            ...account,
-            usageLimits: {
-              ...account.usageLimits,
-              windows: account.usageLimits.windows.filter((window) =>
-                antigravityWindowLimitsModel(window, model),
-              ),
-            },
-          }
-        : account,
-    ),
+    accounts: source.accounts.filter(routes),
   }));
   const readable = routed
     .flatMap((source) => source.accounts)
@@ -114,10 +121,15 @@ export function poolSources(window: LimitPoolWindow) {
   return { hubs: [...new Set(hubs)], signedIn };
 }
 
-export function limitTone(left: number): "error" | "warning" | null {
+export function limitTone(left: number, runsOutBeforeReset = false): "error" | "warning" | null {
   if (left <= 10) return "error";
-  if (left <= 20) return "warning";
+  if (left <= 20 || runsOutBeforeReset) return "warning";
   return null;
+}
+
+/** Short window names pair up two across; shared or compound labels span the card width. */
+export function isWideLimitLabel(label: string): boolean {
+  return label.length > 9 || label.includes("\u00b7");
 }
 
 type FoldedWindow = Pick<ServerProviderUsageWindow, "id" | "kind" | "label" | "usedPercent">;
@@ -129,10 +141,6 @@ function windowMetersModel(
   model: string | null,
 ): boolean | null {
   if (model === null) return null;
-  if (driver === "antigravity") {
-    const base = model.slice(model.lastIndexOf("/") + 1);
-    return /^(gemini|claude|gpt)/.test(base) ? antigravityWindowLimitsModel(window, model) : null;
-  }
   if (driver === "claudeAgent" && window.id.startsWith("seven_day_")) {
     const scope = window.id.slice("seven_day_".length);
     return `_${model.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_`.includes(`_${scope}_`);
@@ -142,12 +150,14 @@ function windowMetersModel(
 
 /**
  * The limit rows shown before "Show N more": those metering the thread's model when the windows
- * say, else the two nearest their limit, one per period. A row near its limit always shows.
+ * say, else the two nearest their limit, one per period. A row near its limit or running out
+ * before it resets always shows.
  */
 export function foldLimitRows<
   Row extends {
     readonly driver: ServerProvider["driver"] | undefined;
     readonly window: FoldedWindow;
+    readonly runsOutBeforeReset?: boolean;
   },
 >(rows: readonly Row[], model: string | null) {
   const meters = rows.map((row) => windowMetersModel(row.driver, row.window, model));
@@ -164,10 +174,52 @@ export function foldLimitRows<
       : [...perPeriod, ...nearest.filter((row) => !perPeriod.includes(row))].slice(0, 2),
   );
   for (const row of rows) {
-    if (limitTone(remainingPercent(row.window)) !== null) kept.add(row);
+    if (limitTone(remainingPercent(row.window), row.runsOutBeforeReset) !== null) kept.add(row);
   }
   return {
     shown: rows.filter((row) => kept.has(row)),
     hidden: rows.filter((row) => !kept.has(row)),
   };
+}
+
+function compareLimitTightness(
+  left: { readonly window: FoldedWindow; readonly runsOutBeforeReset?: boolean },
+  right: { readonly window: FoldedWindow; readonly runsOutBeforeReset?: boolean },
+): number {
+  return (
+    remainingPercent(left.window) - remainingPercent(right.window) ||
+    Number(Boolean(right.runsOutBeforeReset)) - Number(Boolean(left.runsOutBeforeReset))
+  );
+}
+
+/** Group limit rows by provider driver, ordering both groups and windows tightest first. */
+export function groupLimitRows<
+  Row extends {
+    readonly driver: ServerProvider["driver"] | undefined;
+    readonly window: FoldedWindow;
+    readonly runsOutBeforeReset?: boolean;
+  },
+>(
+  rows: readonly Row[],
+): ReadonlyArray<{
+  readonly driver: ServerProvider["driver"] | undefined;
+  readonly rows: readonly Row[];
+}> {
+  const byDriver = new Map<ServerProvider["driver"] | undefined, Row[]>();
+  for (const row of rows) {
+    const existing = byDriver.get(row.driver);
+    if (existing) existing.push(row);
+    else byDriver.set(row.driver, [row]);
+  }
+  return [...byDriver]
+    .map(([driver, entries]) => ({
+      driver,
+      rows: entries.toSorted(compareLimitTightness),
+    }))
+    .toSorted((left, right) => {
+      const a = left.rows[0];
+      const b = right.rows[0];
+      if (!a || !b) return 0;
+      return compareLimitTightness(a, b);
+    });
 }

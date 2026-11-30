@@ -181,7 +181,7 @@ export function WorkLogDetails({
   followLive = false,
 }: {
   children: ReactNode;
-  kind?: "text" | "panel";
+  kind?: "text" | "panel" | "compact-panel" | "media";
 
   followLive?: boolean;
 }) {
@@ -203,10 +203,14 @@ export function WorkLogDetails({
         atLiveEdgeRef.current = scrollHeight - scrollTop - clientHeight <= LIVE_EDGE_PX;
       }}
       className={cn(
-        "ms-7.5 cursor-auto",
+        "cursor-auto",
         kind === "text"
-          ? "flex max-h-96 flex-col gap-3 overflow-auto pe-0.5 py-1 select-text"
-          : "mt-0.5 mb-1.5 pb-2",
+          ? "ms-7.5 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text"
+          : kind === "panel"
+            ? "ms-1 mt-0.5 mb-1.5 pb-2"
+            : kind === "compact-panel"
+              ? "ms-1 my-0.5"
+              : "ms-1 mt-1",
       )}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}

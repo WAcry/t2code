@@ -1,6 +1,6 @@
 import { threadIssueKeyOf, type ScopedThreadRef, type ThreadIssueLink } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { useGT } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import { MessageSquareIcon } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
@@ -19,10 +19,13 @@ import {
   PULL_REQUEST_ROW_NUMBER_CLASS,
   PullRequestRowLines,
 } from "../pullRequest/PullRequestListRow";
-import { PullRequestActorLabel } from "../pullRequest/pullRequestPresentation";
+import {
+  PullRequestActorAvatar,
+  PullRequestActorLabel,
+} from "../pullRequest/pullRequestPresentation";
 import { ThreadPullRequestMiniListItem } from "../ThreadStatusIndicators";
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /**
  * How a linked issue row is drawn: thread details' two-line row, the linked items panel's
@@ -44,6 +47,7 @@ function LinkedIssueRow({
   openWith: ((open: () => void) => void) | undefined;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const configs = useServerConfigs();
   const detail = useLinkedIssueDetail(threadRef.environmentId, link, mountScope);
   const trackerPresentation = issueTrackerPresentation(link.tracker);
@@ -86,6 +90,42 @@ function LinkedIssueRow({
         <span aria-hidden>{detail.commentCount}</span>
       </span>
     ) : null;
+  const assignedActors = detail?.assignees ?? [];
+  const [firstAssignee] = assignedActors;
+  const assigneeLabel = firstAssignee
+    ? gt("Assignees: {names}", {
+        names: new Intl.ListFormat(locale).format(
+          assignedActors.map((assignee) => assignee.name || assignee.login),
+        ),
+      })
+    : undefined;
+  const assignees = firstAssignee ? (
+    <SharedTooltipTrigger
+      render={
+        <span role="img" aria-label={assigneeLabel} className="flex shrink-0 items-center gap-1" />
+      }
+      label={assigneeLabel}
+      disabled={mountScope === "sidebar-tooltip"}
+    >
+      <span className="flex items-center -space-x-1">
+        {assignedActors.slice(0, 3).map((assignee) => (
+          <PullRequestActorAvatar
+            key={assignee.login}
+            actor={assignee}
+            className="ring-1 ring-background"
+          />
+        ))}
+      </span>
+      {assignedActors.length > 3 ? <span aria-hidden>+{assignedActors.length - 3}</span> : null}
+    </SharedTooltipTrigger>
+  ) : null;
+  const status =
+    assignees || comments ? (
+      <>
+        {assignees}
+        {comments}
+      </>
+    ) : null;
   const trackerIcon = (
     <trackerPresentation.Icon
       role="img"
@@ -97,7 +137,7 @@ function LinkedIssueRow({
     <PullRequestRowLines
       number={<span className={PULL_REQUEST_ROW_NUMBER_CLASS}>{link.displayKey}</span>}
       title={title}
-      status={comments}
+      status={status}
       meta={
         <>
           {detail?.author ? <PullRequestActorLabel actor={detail.author} tooltip={false} /> : null}
@@ -130,27 +170,21 @@ function LinkedIssueRow({
     <div className="flex min-h-9 min-w-0 items-center gap-2.5 ps-2.5 pe-1">
       {glyph}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Tooltip>
-          <TooltipTrigger
-            render={<ThreadDetailsControl part="heading" render={<a {...anchorProps} />} />}
-          >
-            <span className="truncate text-meta text-foreground">{title}</span>
-          </TooltipTrigger>
-          <TooltipPopup
-            side="top"
-            align="start"
-            variant="popover"
-            className="w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
-          >
-            <div className="flex min-w-0 items-center gap-2">{lines}</div>
-          </TooltipPopup>
-        </Tooltip>
+        <SharedTooltipTrigger
+          render={<ThreadDetailsControl part="heading" render={<a {...anchorProps} />} />}
+          label={<div className="flex min-w-0 items-center gap-2">{lines}</div>}
+          align="start"
+          variant="popover"
+          className="w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
+        >
+          <span className="truncate text-meta text-foreground">{title}</span>
+        </SharedTooltipTrigger>
         <div className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
           <span aria-hidden className="shrink-0 tabular-nums">
             {link.displayKey}
           </span>
           {trackerIcon}
-          {comments}
+          {status}
         </div>
       </div>
     </div>
@@ -184,9 +218,7 @@ export function ThreadDetailsIssueRows({
   const [expandedThread, setExpandedThread] = useState<string | null>(null);
   const threadKey = scopedThreadKey(threadRef);
   const expanded = expandedThread === threadKey;
-  const hasMore = variant === "compact" && links.length > 1;
-  const visibleLinks = hasMore && !expanded ? links.slice(0, 1) : links;
-  const rows = visibleLinks.map((link) => (
+  const row = (link: ThreadIssueLink) => (
     <LinkedIssueRow
       key={threadIssueKeyOf(link)}
       link={link}
@@ -195,18 +227,24 @@ export function ThreadDetailsIssueRows({
       mountScope={mountScope}
       openWith={openWith}
     />
-  ));
-  if (variant === "mini") return <ul className="flex flex-col gap-1">{rows}</ul>;
+  );
+  if (variant === "mini") return <ul className="flex flex-col gap-1">{links.map(row)}</ul>;
+  const [first, ...rest] = links;
+  if (first === undefined || variant !== "compact" || rest.length === 0)
+    return <>{links.map(row)}</>;
   return (
     <>
-      {rows}
-      {hasMore ? (
-        <ThreadDetailsMoreButton
-          expanded={expanded}
-          remaining={links.length - 1}
-          onToggle={() => setExpandedThread(expanded ? null : threadKey)}
-        />
+      {row(first)}
+      {expanded ? (
+        <div data-thread-details-issue-list className="flex flex-col">
+          {rest.map(row)}
+        </div>
       ) : null}
+      <ThreadDetailsMoreButton
+        expanded={expanded}
+        remaining={rest.length}
+        onToggle={() => setExpandedThread(expanded ? null : threadKey)}
+      />
     </>
   );
 }

@@ -13,6 +13,7 @@ import {
   orderRefNamesByGroup,
   resolveBranchTriggerLabel,
   sanitizeNewRefName,
+  shouldIncludeBranchPickerItem,
 } from "./BranchToolbar.logic";
 import { MiddleTruncate } from "./ui/middle-truncate";
 import { Button } from "./ui/button";
@@ -75,13 +76,22 @@ export function WorktreeBaseBranchPicker({
   );
   const branchByName = new Map(branches.refs.map((branch) => [branch.name, branch]));
   const items = orderRefNamesByGroup(branches.refs);
-  const groupLabels = groupLabelsForPickerItems(items, (name) =>
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredItems = items.filter((itemValue) =>
+    shouldIncludeBranchPickerItem({
+      itemValue,
+      normalizedQuery,
+      createBranchItemValue: null,
+      checkoutPullRequestItemValue: null,
+    }),
+  );
+  const groupLabels = groupLabelsForPickerItems(filteredItems, (name) =>
     branchByName.get(name)?.isRemote ? "Remote" : "Local",
   );
   const hasNextPage = branches.data?.nextCursor != null;
   const statusText =
     branches.error ??
-    (branches.isPending && branches.data === null
+    (branches.isLoadingFirstPage
       ? gt("Loading refs...")
       : branches.isFetchingNextPage
         ? gt("Loading more refs...")
@@ -104,7 +114,7 @@ export function WorktreeBaseBranchPicker({
   return (
     <BranchPicker
       items={items}
-      filteredItems={items}
+      filteredItems={filteredItems}
       value={value || null}
       query={query}
       onQueryChange={setQuery}
@@ -118,6 +128,7 @@ export function WorktreeBaseBranchPicker({
       isFetchingNextPage={branches.isFetchingNextPage}
       onLoadNext={branches.loadNext}
       statusText={statusText}
+      isLoadingRefs={branches.isLoadingFirstPage}
       originControl={{ checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }}
       popupProps={{ align: "start", side: "bottom", className: "flex w-90 flex-col" }}
       getItemType={(name) => (groupLabels.has(name) ? "ref-with-label" : "ref")}

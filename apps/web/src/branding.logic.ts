@@ -1,3 +1,5 @@
+import { isForkCliReleaseVersion } from "@t3tools/shared/cliRelease";
+
 const NIGHTLY_SERVER_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;
 
 export function formatAppDisplayName(input: {
@@ -33,7 +35,8 @@ export function resolveServerBackedAppStageLabel(input: {
   readonly fallbackStageLabel: string;
 }): string {
   return input.primaryServerVersion &&
-    NIGHTLY_SERVER_VERSION_PATTERN.test(input.primaryServerVersion)
+    (NIGHTLY_SERVER_VERSION_PATTERN.test(input.primaryServerVersion) ||
+      isForkCliReleaseVersion(input.primaryServerVersion))
     ? // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
       "Nightly"
     : input.fallbackStageLabel;

@@ -35,6 +35,7 @@ jobs:
       release_tag: ${{ steps.pins.outputs.release_tag }}
       upstream_tag: ${{ steps.pins.outputs.upstream_tag }}
       upstream_commit: ${{ steps.pins.outputs.upstream_commit }}
+      upstream_main_commit: ${{ steps.pins.outputs.upstream_main_commit }}
       pr_commit: ${{ steps.pins.outputs.pr_commit }}
       build_run_id: ${{ steps.pins.outputs.build_run_id }}
       clerk_publishable_key: ${{ steps.pins.outputs.clerk_publishable_key }}
@@ -65,6 +66,7 @@ jobs:
           git show "$GITHUB_SHA:.github/fork-nightly.json" > "$pins"
           upstream_tag=$(jq -er '.upstreamTag | strings' "$pins")
           upstream_commit=$(jq -er '.upstreamCommit | strings' "$pins")
+          upstream_main_commit=$(jq -r '.upstreamMainCommit // ""' "$pins")
           pr_commit=$(jq -er '.prCommit | strings' "$pins")
           release_tag=$(jq -er '.releaseTag | strings' "$pins")
 
@@ -78,6 +80,11 @@ jobs:
             jq -e '.prerelease and (.draft | not) and (.assets | length > 0)' >/dev/null
           [[ "$(gh api "repos/$upstream/commits/$upstream_tag" --jq .sha)" == "$upstream_commit" ]]
           git merge-base --is-ancestor "$upstream_commit" "$GITHUB_SHA"
+          if [[ -n "$upstream_main_commit" ]]; then
+            [[ "$upstream_main_commit" =~ ^[a-f0-9]{40}$ ]]
+            git merge-base --is-ancestor "$upstream_commit" "$upstream_main_commit"
+            git merge-base --is-ancestor "$upstream_main_commit" "$GITHUB_SHA"
+          fi
           git merge-base --is-ancestor "$pr_commit" "$GITHUB_SHA"
           tool="$RUNNER_TEMP/t2code.mjs"
           git show "$GITHUB_SHA:fork/tools/t2code.mjs" > "$tool"
@@ -106,6 +113,7 @@ jobs:
             echo "release_tag=$release_tag"
             echo "upstream_tag=$upstream_tag"
             echo "upstream_commit=$upstream_commit"
+            echo "upstream_main_commit=$upstream_main_commit"
             echo "pr_commit=$pr_commit"
             echo "build_run_id=${BUILD_RUN_ID:-$GITHUB_RUN_ID}"
             for key in CLERK_PUBLISHABLE_KEY CLERK_JWT_TEMPLATE CLERK_CLI_OAUTH_CLIENT_ID RELAY_URL; do
@@ -171,6 +179,14 @@ jobs:
           node scripts/update-release-package-versions.ts "$RELEASE_VERSION"
           vp run build:desktop:bundle
           node apps/web/scripts/verify-built-boot.ts
+
+      - name: Stage web asset manifest
+        shell: bash
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
 
       - name: Upload desktop bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -356,6 +372,7 @@ jobs:
           RELEASE_TAG: ${{ needs.source.outputs.release_tag }}
           UPSTREAM_TAG: ${{ needs.source.outputs.upstream_tag }}
           UPSTREAM_COMMIT: ${{ needs.source.outputs.upstream_commit }}
+          UPSTREAM_MAIN_COMMIT: ${{ needs.source.outputs.upstream_main_commit }}
           PR_COMMIT: ${{ needs.source.outputs.pr_commit }}
           BUILD_RUN_ID: ${{ needs.source.outputs.build_run_id }}
         run: |
@@ -370,23 +387,27 @@ jobs:
           if release=$(gh release view "$tag" --json isDraft,isPrerelease,targetCommitish); then
             jq -e --arg sha "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha' <<< "$release" >/dev/null
           else
+            main_source=
+            if [[ -n "$UPSTREAM_MAIN_COMMIT" ]]; then
+              main_source="- [Upstream main](https://github.com/pingdotgg/t3code/commit/$UPSTREAM_MAIN_COMMIT)."$'\n'
+            fi
             cat > release-notes.md <<EOF
-          **t2code is an independent, unofficial distribution derived from T3 Code.** It includes the [workspace panes redesign](https://github.com/pingdotgg/t3code/pull/28845).
+          **This is a personal build of T3 Code (Nightly).** It includes the [workspace panes redesign](https://github.com/pingdotgg/t3code/pull/28845).
 
           - [Upstream nightly $UPSTREAM_TAG](https://github.com/pingdotgg/t3code/releases/tag/$UPSTREAM_TAG) at \`$UPSTREAM_COMMIT\`.
-          - [Workspace panes source](https://github.com/pingdotgg/t3code/commit/$PR_COMMIT).
+          ${main_source}- [Workspace panes source](https://github.com/pingdotgg/t3code/commit/$PR_COMMIT).
           - [Fork build](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN_ID) from \`$GITHUB_SHA\`.
 
           This fork carries more conversation history across harness switches and reads longer passages from referenced threads. It accepts higher input-token usage to reduce lost context. See the [fork's context policy](https://github.com/$GH_REPO/blob/$GITHUB_SHA/FORK.md#对话上下文补丁) for the budgets.
 
-          The public installers display the t2code name. The app retains the upstream nightly's internal app ID, version, and configuration and data directories. Built-in desktop updates are disabled. Install updates manually from this repository's releases.
+          The desktop installers use the upstream T3 Code (Nightly) name, icons, app ID, version, and data directories. Telemetry is off by default. Install desktop updates manually from this repository's releases.
 
           Desktop packages are available for Windows, Linux, and macOS on x64 and arm64. Windows installers are unsigned and macOS builds are not notarized.
 
           Standalone server archives are available for Linux and Windows on x64 and arm64, and for Apple Silicon. Extract the entire \`t3-*\` archive and run \`./t3 serve --no-browser\` or \`.\\t3.exe serve --no-browser\` inside the extracted directory. The executable includes Node.js. For hosts with an existing service, retain the data directory and point the service at the new executable before restarting it. See the [fork's deployment instructions](https://github.com/$GH_REPO/blob/$GITHUB_SHA/FORK.md) for remote hosts.
           EOF
             gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease \
-              --title "t2code $RELEASE_TAG" --notes-file release-notes.md
+              --title "T3 Code (Nightly) $RELEASE_TAG" --notes-file release-notes.md
           fi
 
           gh release upload "$tag" release-assets/* --clobber

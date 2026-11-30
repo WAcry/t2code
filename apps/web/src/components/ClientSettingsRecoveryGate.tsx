@@ -1,7 +1,6 @@
 import { T, useGT } from "gt-react";
 import type { ReactNode } from "react";
 
-import { APP_BASE_NAME } from "../branding";
 import {
   ensureClientSettingsHydrated,
   useClientSettingsHydrationStatus,
@@ -50,11 +49,8 @@ function BootSplash() {
   const gt = useGT();
   return (
     <div id="boot-shell">
-      <div
-        id="boot-shell-card"
-        aria-label={gt("{product} splash screen", { product: APP_BASE_NAME })}
-      >
-        <img id="boot-shell-logo" src="/apple-touch-icon.png" alt={APP_BASE_NAME} />
+      <div id="boot-shell-card" aria-label={gt("{product} splash screen", { product: "T3 Code" })}>
+        <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
       </div>
     </div>
   );

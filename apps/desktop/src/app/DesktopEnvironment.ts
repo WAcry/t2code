@@ -59,6 +59,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly clientAssetsDir: string;
     readonly backendCwd: string;
     readonly preloadPath: string;
+    readonly previewPickPreloadPath: string;
     readonly compileCachePath: string;
     readonly appUpdateYmlPath: string;
     readonly devServerUrl: Option.Option<URL>;
@@ -92,7 +93,7 @@ export const IS_T2CODE_BUILD =
   typeof __T3CODE_T2CODE_BUILD__ !== "undefined" && __T3CODE_T2CODE_BUILD__;
 export const T2CODE_FORK_RELEASE_VERSION =
   typeof __T3CODE_FORK_RELEASE_VERSION__ === "undefined" ? "" : __T3CODE_FORK_RELEASE_VERSION__;
-const APP_BASE_NAME = IS_T2CODE_BUILD ? "t2code" : "T3 Code";
+const APP_BASE_NAME = "T3 Code";
 
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
@@ -113,7 +114,7 @@ export function resolveDesktopAppBranding(input: {
   return {
     baseName: APP_BASE_NAME,
     stageLabel,
-    displayName: IS_T2CODE_BUILD ? APP_BASE_NAME : `${APP_BASE_NAME} (${stageLabel})`,
+    displayName: `${APP_BASE_NAME} (${stageLabel})`,
   };
 }
 
@@ -218,6 +219,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     clientAssetsDir: path.join(serverRoot, "apps/server/dist/client"),
     backendCwd: input.isPackaged ? homeDirectory : appRoot,
     preloadPath: path.join(input.dirname, "preload.cjs"),
+    previewPickPreloadPath: path.join(input.dirname, "preview-pick-preload.cjs"),
     compileCachePath: path.join(input.dirname, "compileCache.cjs"),
     appUpdateYmlPath: input.isPackaged
       ? path.join(resourcesPath, "app-update.yml")

@@ -1,7 +1,8 @@
 {
-  "upstreamTag": "v0.1.12-nightly.20261123.5165",
-  "upstreamCommit": "67c442a17e6e5d6c9f768714820cecb5f15d4f9b",
-  "prCommit": "5a74ac9b8e811421c26862f51233f5e8a23b0a5c",
-  "integrationCommit": "27e5b22b90129fdeb5f9d2829a63fd38a4ad070e",
-  "releaseTag": "v0.1.12-nightly.20261123.5165-pr28845.6"
+  "upstreamTag": "v0.1.14-nightly.20261130.5479",
+  "upstreamCommit": "9c5dea3b06f06f9882537fff85c97566fbf15892",
+  "upstreamMainCommit": "a58d86f863c558f483cc2f7adefa75adede52fd1",
+  "prCommit": "1723480f18a8ae5063a42162f4266163547cc670",
+  "integrationCommit": "93d3748e4e59e56f1fb0bfe0c4712d91caee4af7",
+  "releaseTag": "v0.1.14-nightly.20261130.5479-pr28845.2"
 }

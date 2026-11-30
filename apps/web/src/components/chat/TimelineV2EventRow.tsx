@@ -3,6 +3,7 @@ import { WorkLogBlock } from "./WorkLog";
 import { memo, use } from "react";
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { V2LifecycleRow } from "./V2LifecycleRow";
+import { HandoffRequestCard } from "./HandoffRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 
@@ -17,6 +18,11 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     );
   }
   if (item.type === "run_interrupt_result") {
+    const runId = item.runId;
+    const canRetry =
+      visibility === "local" &&
+      runId !== null &&
+      ctx.retryableWorkspacePreparationRunIds.has(runId);
     return (
       <WorkLogBlock continues={row.continuesWorkLog} precedesPrompt={row.precedesPrompt}>
         <V2LifecycleRow
@@ -24,6 +30,9 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           item={item}
           runs={ctx.runs}
           onOpenThread={ctx.onOpenThread}
+          onRetryWorkspacePreparation={
+            canRetry ? () => ctx.onRetryWorkspacePreparation?.(runId) : undefined
+          }
         />
       </WorkLogBlock>
     );
@@ -40,6 +49,15 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   if (item.type === "feedback_request") {
     return (
       <FeedbackRequestCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        item={item}
+        visibility={visibility}
+      />
+    );
+  }
+  if (item.type === "handoff_request") {
+    return (
+      <HandoffRequestCard
         environmentId={ctx.activeThreadEnvironmentId}
         item={item}
         visibility={visibility}

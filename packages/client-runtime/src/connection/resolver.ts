@@ -74,6 +74,7 @@ function primarySocketUrl(target: PrimaryConnectionTarget): string {
   if (url.pathname === "" || url.pathname === "/") {
     url.pathname = "/ws";
   }
+  url.searchParams.set("connectionMethod", "direct");
   return url.toString();
 }
 
