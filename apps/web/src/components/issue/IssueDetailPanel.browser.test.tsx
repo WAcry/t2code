@@ -114,7 +114,7 @@ vi.mock(import("~/state/issues"), async (original) => {
   };
 });
 
-import { RightPanelSheet } from "../RightPanelSheet";
+import { Sheet, SheetPopup } from "~/components/ui/sheet";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 
 const reference = {
@@ -140,11 +140,9 @@ describe("IssueDetailPanel", () => {
         threadRef={threadRef}
       />,
     );
-    const number = screen.getByRole("link", { name: "Open #7 on GitHub" });
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    (await number.element()).dispatchEvent(click);
+    // The key is a button here, so there is no link default for a popup to follow.
+    await userEvent.click(screen.getByRole("button", { name: "Open #7 on GitHub" }));
 
-    expect(click.defaultPrevented).toBe(true);
     expect(state.openLink).toHaveBeenCalledOnce();
     expect(state.openLink).toHaveBeenCalledWith(url, { event: expect.anything() });
   });
@@ -184,9 +182,16 @@ describe("IssueDetailPanel", () => {
     setComments([]);
     const onCloseSheet = vi.fn();
     await using _screen = await render(
-      <RightPanelSheet animationDurationMs={0} open onClose={onCloseSheet}>
-        <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />
-      </RightPanelSheet>,
+      <Sheet
+        open
+        onOpenChange={(open) => {
+          if (!open) onCloseSheet();
+        }}
+      >
+        <SheetPopup transitionDurationMs={0} side="right" showCloseButton={false} keepMounted>
+          <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />
+        </SheetPopup>
+      </Sheet>,
     );
     await act(() =>
       (page.getByRole("button", { name: "Edit title" }).element() as HTMLElement).click(),
@@ -204,10 +209,19 @@ describe("IssueDetailPanel", () => {
 
   it("finds a label when the search has surrounding spaces", async () => {
     setComments([]);
-    await using screen = await render(
+    await using _screen = await render(
       <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
     );
-    await screen.getByRole("combobox", { name: "Change labels" }).click();
+    // The row's control stays visually hidden until the row is hovered.
+    await act(() =>
+      [...document.querySelectorAll<HTMLElement>("[role=combobox]")]
+        .find((element) =>
+          /^(Change|Add) labels$/.test(
+            element.textContent?.trim() ?? element.getAttribute("aria-label") ?? "",
+          ),
+        )
+        ?.click(),
+    );
     await userEvent.fill(page.getByRole("combobox", { name: "Search labels" }), " bug ");
 
     await expect.element(page.getByRole("option", { name: "bug" })).toBeInTheDocument();
@@ -216,10 +230,19 @@ describe("IssueDetailPanel", () => {
 
   it("finds an assignee when the search has surrounding spaces", async () => {
     setComments([]);
-    await using screen = await render(
+    await using _screen = await render(
       <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
     );
-    await screen.getByRole("combobox", { name: "Change assignees" }).click();
+    // The row's control stays visually hidden until the row is hovered.
+    await act(() =>
+      [...document.querySelectorAll<HTMLElement>("[role=combobox]")]
+        .find((element) =>
+          /^(Change|Add) assignees$/.test(
+            element.textContent?.trim() ?? element.getAttribute("aria-label") ?? "",
+          ),
+        )
+        ?.click(),
+    );
     await userEvent.fill(page.getByRole("combobox", { name: "Search people" }), " alice ");
 
     await expect.element(page.getByRole("option", { name: "alice" })).toBeInTheDocument();
@@ -236,11 +259,16 @@ describe("IssueDetailPanel", () => {
     );
     const field = page.getByRole("textbox", { name: "Add a comment" });
     const send = page.getByRole("button", { name: "Comment", exact: true });
+    // The composer is a popover that closes once a comment is posted.
+    const openComposer = () => page.getByRole("button", { name: "Add a comment" }).click();
 
+    await openComposer();
     await page.getByRole("button", { name: "Internal note" }).click();
     await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
     await userEvent.fill(field, "We have shipped a fix.");
     await send.click();
+    await expect.element(field).not.toBeInTheDocument();
+    await openComposer();
     await expect.element(page.getByRole("button", { name: "Internal note" })).toBeInTheDocument();
     await userEvent.fill(field, "Customer confirmed on a call.");
     await send.click();

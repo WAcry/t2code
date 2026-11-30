@@ -1,4 +1,4 @@
-import { pipe } from "effect/Function";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { ThreadDetailsMoreButton } from "./ThreadDetailsControl";
 import type {
   EnvironmentId,
@@ -14,7 +14,12 @@ import {
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useMessages } from "gt-react";
-import { useState, type ComponentProps, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useState,
+  type ComponentProps,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -27,7 +32,8 @@ import { useProjects, useQuietThreadShell } from "~/state/entities";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { beginLayoutContentDrag } from "../../layout/layoutDrag";
+import { readThreadPullRequestSurface, useOpenPrLink } from "../../lib/openPullRequestLink";
 import {
   linkedPullRequestSnapshotStatus,
   prStatusIndicator,
@@ -40,6 +46,7 @@ function ThreadDetailsPrLinkRow({
   environmentId,
   link,
   onOpen,
+  onPress,
   onActed,
   onStopWatching,
   composerTarget,
@@ -47,6 +54,7 @@ function ThreadDetailsPrLinkRow({
   environmentId: EnvironmentId;
   link: ThreadPullRequestLink;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
+  onPress: (event: ReactPointerEvent<HTMLElement>) => void;
   onActed?: (() => void) | undefined;
   onStopWatching?: (() => void) | undefined;
   composerTarget?: ComposerThreadTarget | undefined;
@@ -73,11 +81,21 @@ function ThreadDetailsPrLinkRow({
       project={project}
       label={`#${link.number}${link.snapshot === null ? "" : `: ${link.snapshot.title}`}`}
       onOpen={onOpen}
+      onPress={onPress}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
       {...(onActed ? { onActed } : {})}
     />
   );
+}
+
+function beginPullRequestLinkDrag(
+  event: ReactPointerEvent<HTMLElement>,
+  threadRef: ScopedThreadRef,
+  url: string,
+) {
+  const surface = readThreadPullRequestSurface(threadRef, url);
+  if (surface) beginLayoutContentDrag(event, { kind: "surface", threadRef, surface });
 }
 
 function ThreadDetailsPrRows({
@@ -92,7 +110,9 @@ function ThreadDetailsPrRows({
   currentLink: ThreadPullRequestLink | null;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expandedThread, setExpandedThread] = useState<string | null>(null);
+  const threadKey = scopedThreadKey(threadRef);
+  const expanded = expandedThread === threadKey;
   const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
   const stopWatching = (link: ThreadPullRequestLink | null) =>
     link?.watch === undefined
@@ -109,17 +129,26 @@ function ThreadDetailsPrRows({
             },
           });
   const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
-  const rest =
-    currentLink === null
-      ? []
-      : pipe(visibleThreadPullRequests(links), resolveThreadPullRequestChains, pullRequestListLines)
-          .map((line) => line.link)
-          .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
-  if (rest.length === 0) return currentRow;
+  const visibleLinks = visibleThreadPullRequests(links);
+  if (currentLink === null || visibleLinks.length <= 1) return currentRow;
+  const restCount = visibleLinks.length - 1;
+  const currentKey = threadPullRequestKeyOf(currentLink);
+  const rest = expanded
+    ? pullRequestListLines(resolveThreadPullRequestChains(visibleLinks))
+        .map((line) => line.link)
+        .filter((link) => threadPullRequestKeyOf(link) !== currentKey)
+    : [];
 
+  // Open, the row stays where it was pressed, above the rows it revealed, so it folds them
+  // without a scroll past the list.
   return (
     <>
       {currentRow}
+      <ThreadDetailsMoreButton
+        expanded={expanded}
+        remaining={restCount}
+        onToggle={() => setExpandedThread(expanded ? null : threadKey)}
+      />
       {expanded ? (
         <div data-thread-details-pr-list className="flex flex-col">
           {rest.map((link) => (
@@ -128,6 +157,7 @@ function ThreadDetailsPrRows({
               environmentId={row.environmentId}
               link={link}
               onOpen={(event) => onOpenLink(event, link.url)}
+              onPress={(event) => beginPullRequestLinkDrag(event, threadRef, link.url)}
               onActed={row.onActed}
               onStopWatching={stopWatching(link)}
               composerTarget={row.composerTarget}
@@ -135,11 +165,6 @@ function ThreadDetailsPrRows({
           ))}
         </div>
       ) : null}
-      <ThreadDetailsMoreButton
-        expanded={expanded}
-        remaining={rest.length}
-        onToggle={() => setExpanded(!expanded)}
-      />
     </>
   );
 }
@@ -197,6 +222,7 @@ export function ThreadDetailsThreadPrRows({
       project={rowProject}
       label={`#${number}${pr?.title.trim() ? `: ${pr.title}` : ""}`}
       onOpen={(event) => openPrLink(event, url)}
+      onPress={(event) => beginPullRequestLinkDrag(event, threadRef, url)}
       composerTarget={composerTarget}
       {...(onActed ? { onActed } : {})}
     />

@@ -37,14 +37,19 @@ import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPa
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ShellCommandBlock } from "./ShellCommandBlock";
-import type { TurnItemSource } from "./timelineRowContext";
-import { fileChangeInspectorPaths, fileSearchInspectorShowsPattern } from "./V2ItemInspector.logic";
+import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
+import {
+  fileChangeInspectorPaths,
+  fileSearchInspectorShowsPattern,
+  inspectorHasDetail,
+} from "./V2ItemInspector.logic";
 
 interface V2ItemInspectorProps {
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
   readonly cwd?: string | undefined;
   readonly workspaceRoot?: string | undefined;
+  readonly onInitialOutputReady?: (() => void) | undefined;
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
@@ -124,6 +129,11 @@ function StructuredValue({
   );
 }
 
+/** Whether the inspector can show the item, including output fetched on demand. */
+export function v2ItemInspectorHasContent(item: OrchestrationV2ProjectedTurnItem["item"]): boolean {
+  return inspectorHasDetail(item);
+}
+
 function useFetchedTurnItem(
   projectedItem: OrchestrationV2ProjectedTurnItem,
   environmentId: EnvironmentId,
@@ -196,7 +206,7 @@ function ToolOutput(props: ToolOutputState) {
       <T>Loading output…</T>
     </div>
   ) : props.error ? (
-    <div className="text-destructive">
+    <div className="text-error-foreground">
       <T>
         Couldn&apos;t load output: <Var>{props.error}</Var>
       </T>
@@ -213,11 +223,16 @@ export function FetchedToolOutput(props: {
   readonly environmentId: EnvironmentId;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
+  readonly showImages?: boolean;
+  readonly onInitialOutputReady?: () => void;
 }) {
   const { output } = useFetchedTurnItem(props.projectedItem, props.environmentId, props.source);
+  useInitialOutputReady(output.pending, props.onInitialOutputReady);
   return (
     <div className={cn("mt-1.5 space-y-1.5", monoClassName)}>
-      <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+      {props.showImages !== false ? (
+        <ToolOutputImages {...output} onImageExpand={props.onImageExpand} />
+      ) : null}
       <ToolOutput {...output} onImageExpand={props.onImageExpand} />
     </div>
   );
@@ -326,10 +341,11 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
+  useInitialOutputReady(outputState.pending, props.onInitialOutputReady);
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
       {item.type === "reasoning" && item.text ? (
-        <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
+        <div className="rounded-control border border-transparent surface-timeline-inspector p-2 italic text-muted-foreground">
           <ChatMarkdown
             text={item.text}
             cwd={props.cwd}
@@ -390,7 +406,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               {props.onOpenToolDiff ? (
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="secondary"
                   onClick={() =>
                     props.onOpenToolDiff?.({
                       threadId: props.projectedItem.sourceThreadId,
@@ -447,7 +463,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                     {result.title ?? result.url}
                   </WebSearchResultLink>
                 ) : (
-                  <p className="font-medium text-foreground">
+                  <p className="text-label text-foreground">
                     {result.title ?? result.url ?? gt("Search result")}
                   </p>
                 )}
